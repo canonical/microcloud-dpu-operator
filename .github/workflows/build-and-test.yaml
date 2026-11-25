@@ -1,0 +1,115 @@
+name: Build & Test
+
+# Reusable workflow: static analysis, then pack the charm for every platform.
+# BlueField DPUs are arm64; amd64 covers the simulator's DPU VMs.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  static:
+    name: Static analysis
+    runs-on: ubuntu-slim
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install tox
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y tox
+
+      - name: Lint
+        run: tox -e lint
+
+      - name: Unit tests
+        run: tox -e unit
+
+  build:
+    name: Pack ubuntu@${{ matrix.base }}:${{ matrix.arch }}
+    needs: [static]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      # One platform failing should not hide the state of the others.
+      fail-fast: false
+      matrix:
+        base: ["26.04"]
+        arch: ["amd64", "arm64"]
+        include:
+          - arch: amd64
+            runner: ubuntu-26.04
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    env:
+      CRAFT_SHARED_CACHE: /tmp/charmcraft
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup LXD
+        # charmcraft builds inside LXD.
+        uses: canonical/setup-lxd@8c6a87bfb56aa48f3fb9b830baa18562d8bfd4ee # v1
+        timeout-minutes: 30
+        with:
+          channel: 6/stable
+
+      - name: Install charmcraft
+        run: sudo snap install --classic --channel=4.x/stable charmcraft
+        timeout-minutes: 30
+
+      - name: Cache charm build deps
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CRAFT_SHARED_CACHE }}/**
+          key: microcloud-dpu-deps-${{ matrix.arch }}-${{ hashFiles('uv.lock', 'pyproject.toml') }}
+          restore-keys: |
+            microcloud-dpu-deps-${{ matrix.arch }}-
+
+      - name: Pack charm
+        timeout-minutes: 45
+        env:
+          PLATFORM: ubuntu@${{ matrix.base }}:${{ matrix.arch }}
+        run: |
+          charmcraft pack --verbose --platform="${PLATFORM}"
+
+          # Make the shared cache readable by the cache action.
+          sudo chown -R "$USER" "${CRAFT_SHARED_CACHE}"
+
+      - name: Analyse charm
+        # "entrypoint" and "pydeps" are charmcraft bugs with the uv plugin, not
+        # charm bugs; microcloud-operator ignores them for the same reason.
+        run: |
+          for charm in ./*.charm; do
+            echo "::group::analyse $charm"
+            charmcraft analyse --ignore entrypoint,pydeps "$charm"
+            echo "::endgroup::"
+          done
+
+      - name: Upload charmcraft logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-charmcraft-${{ matrix.base }}-${{ matrix.arch }}
+          path: ~/.local/state/charmcraft/log/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload packed charms
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: microcloud-dpu-charm-${{ matrix.base }}-${{ matrix.arch }}
+          path: "*.charm"
+          if-no-files-found: error
+          retention-days: 7
