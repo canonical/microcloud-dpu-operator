@@ -288,7 +288,7 @@ def test_a_firewall_failure_blocks_before_the_join(snap_commands, placeholder):
     assert not any(c[:4] == ["snap", "run", "lxd-dpu-agent", "join"] for c in calls)
 
 
-def _paired_state(state_file, secret, remote=None, **kwargs):
+def _paired_state(state_file, secret, remote=None, address="[fd2b:5d1a:7c93::15]:8443", **kwargs):
     state_file.write_text("name: node-1-dpu-0\n")
     rel = testing.Relation(
         "host",
@@ -297,7 +297,8 @@ def _paired_state(state_file, secret, remote=None, **kwargs):
         local_unit_data={"joined": "true"},
     )
     stored = testing.StoredState(
-        owner_path="MicroCloudDPUCharm", content={"owner": "microcloud/0"}
+        owner_path="MicroCloudDPUCharm",
+        content={"owner": "microcloud/0", "paired_address": address},
     )
     return rel, testing.State(
         relations={rel}, secrets={secret}, networks={_internal()}, stored_states={stored}, **kwargs
@@ -350,3 +351,57 @@ def test_a_failed_unpair_blocks(snap_commands, placeholder, state_file):
         out = ctx.run(ctx.on.relation_broken(rel), state)
 
     assert out.unit_status == testing.BlockedStatus("cannot unpair; see juju debug-log")
+
+
+def test_refresh_pairing_forgets_the_host_and_waits_for_a_new_token(
+    snap_commands, placeholder, state_file
+):
+    calls, _ = snap_commands
+    # The host has dropped the old token after the first pairing.
+    remote = {0: _host()}
+    rel, state = _paired_state(state_file, _token_secret(), remote=remote, resources={placeholder})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    out = ctx.run(ctx.on.action("refresh-pairing"), state)
+
+    assert ["snap", "stop", "--disable", "lxd-dpu-agent"] in calls
+    assert not state_file.exists()
+    assert "joined" not in out.get_relation(rel.id).local_unit_data
+    assert ctx.action_results == {"status": "waiting for join token"}
+
+
+def test_refresh_pairing_fails_when_unpair_fails(snap_commands, placeholder, state_file):
+    _, state = _paired_state(state_file, _token_secret(), resources={placeholder})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    with (
+        patch.object(agent, "unpair", side_effect=agent.AgentError("boom")),
+        pytest.raises(testing.ActionFailed, match="cannot unpair"),
+    ):
+        ctx.run(ctx.on.action("refresh-pairing"), state)
+
+
+def test_a_new_agent_address_re_pairs(snap_commands, placeholder, state_file):
+    calls, _ = snap_commands
+    secret = _token_secret()
+    rel, state = _paired_state(
+        state_file, secret, address="[fd2b:5d1a:7c93::99]:8443", resources={placeholder}
+    )
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    out = ctx.run(ctx.on.relation_changed(rel), state)
+
+    stop = calls.index(["snap", "stop", "--disable", "lxd-dpu-agent"])
+    assert stop < calls.index(["snap", "run", "lxd-dpu-agent", "join", "eyJ0b2tlbiI6dHJ1ZX0="])
+    assert out.get_relation(rel.id).local_unit_data["address"] == "[fd2b:5d1a:7c93::15]:8443"
+    assert out.unit_status == testing.ActiveStatus("paired with node-1")
+
+
+def test_an_unchanged_address_keeps_the_pairing(snap_commands, placeholder, state_file):
+    calls, _ = snap_commands
+    rel, state = _paired_state(state_file, _token_secret(), resources={placeholder})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    ctx.run(ctx.on.relation_changed(rel), state)
+
+    assert ["snap", "stop", "--disable", "lxd-dpu-agent"] not in calls

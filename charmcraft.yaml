@@ -44,6 +44,13 @@ requires:
     interface: lxd_dpu
     limit: 1
 
+actions:
+  refresh-pairing:
+    description: >
+      Forget the host and pair again with a new join token. Use it after the
+      DPU's constituent was removed in LXD, for example with
+      "lxc cluster constituent remove", which the charm does not undo itself.
+
 resources:
   lxd-dpu-agent:
     type: file

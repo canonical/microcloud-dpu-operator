@@ -26,7 +26,7 @@ class MicroCloudDPUCharm(ops.CharmBase):
 
     def __init__(self, framework: ops.Framework) -> None:
         super().__init__(framework)
-        self._stored.set_default(resource_digest="", owner="")
+        self._stored.set_default(resource_digest="", owner="", paired_address="")
         framework.observe(self.on.install, self._reconcile)
         # nftables tables do not survive a reboot; start puts the filter back.
         framework.observe(self.on.start, self._reconcile)
@@ -38,6 +38,7 @@ class MicroCloudDPUCharm(ops.CharmBase):
         framework.observe(self.on[relation.RELATION].relation_departed, self._on_host_departed)
         framework.observe(self.on[relation.RELATION].relation_broken, self._reconcile)
         framework.observe(self.on.secret_changed, self._reconcile)
+        framework.observe(self.on.refresh_pairing_action, self._on_refresh_pairing)
 
     def _snap_resource(self) -> Path | None:
         """Return the attached lxd-dpu-agent snap, or None when none or an empty file is attached."""
@@ -71,6 +72,15 @@ class MicroCloudDPUCharm(ops.CharmBase):
 
         self._reconcile(event)
 
+    def _on_refresh_pairing(self, event: ops.ActionEvent) -> None:
+        """Forget the host, so the owning MicroCloud unit issues a new token."""
+        if not self._unpair():
+            event.fail("cannot unpair; see juju debug-log")
+            return
+
+        self._reconcile(event)
+        event.set_results({"status": self.unit.status.message})
+
     def _unpair(self) -> bool:
         """Undo the pairing and the filter; return False and block if that fails."""
         try:
@@ -83,6 +93,7 @@ class MicroCloudDPUCharm(ops.CharmBase):
             return False
 
         self._stored.owner = ""
+        self._stored.paired_address = ""
         return True
 
     def _reconcile(self, _: ops.EventBase) -> None:
@@ -142,6 +153,12 @@ class MicroCloudDPUCharm(ops.CharmBase):
             self.unit.status = ops.BlockedStatus(f"cannot derive host from {name}")
             return
 
+        # LXD keeps the address the agent joined with, so a new one needs a new pairing.
+        if agent.paired() and self._stored.paired_address not in ("", listen):
+            logger.info("Agent address moved from %s to %s", self._stored.paired_address, listen)
+            if not self._unpair():
+                return
+
         relation.publish(
             rel, self.unit, name=name, host=host, address=listen, joined=agent.paired()
         )
@@ -184,6 +201,8 @@ class MicroCloudDPUCharm(ops.CharmBase):
                 return
 
             relation.publish(rel, self.unit, name=name, host=host, address=listen, joined=True)
+
+        self._stored.paired_address = listen
 
         try:
             agent.start()
