@@ -1,0 +1,37 @@
+[project]
+name = "microcloud-dpu"
+version = "0.1.0"
+requires-python = ">=3.12"
+
+dependencies = [
+    "ops>=3.7",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-cov",
+    "ruff",
+]
+
+[tool.ruff]
+line-length = 99
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",   # pycodestyle
+    "F",        # pyflakes
+    "I",        # isort
+    "UP",       # pyupgrade
+    "BLE",      # blind except
+    "C4",       # flake8-comprehensions
+    "SIM",      # flake8-simplify
+]
+ignore = [
+    "E501",    # line length handled by formatter
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
