@@ -106,3 +106,16 @@ def test_start_leaves_a_running_agent_alone():
         agent.start()
 
     assert [c.args[0][:2] for c in run.call_args_list] == [["snap", "services"]]
+
+
+def test_unpair_disables_the_service_and_forgets_the_host(state_file):
+    state_file.write_text("name: node-1-dpu-0\n")
+    key = state_file.with_name("agent.key")
+    key.write_text("key")
+
+    with patch("subprocess.run", side_effect=_services("enabled", "active")) as run:
+        agent.unpair()
+
+    assert run.call_args_list[0].args[0] == ["snap", "stop", "--disable", "lxd-dpu-agent"]
+    assert not state_file.exists()
+    assert key.exists()

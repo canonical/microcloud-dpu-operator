@@ -286,3 +286,67 @@ def test_a_firewall_failure_blocks_before_the_join(snap_commands, placeholder):
         "cannot filter the agent port; see juju debug-log"
     )
     assert not any(c[:4] == ["snap", "run", "lxd-dpu-agent", "join"] for c in calls)
+
+
+def _paired_state(state_file, secret, remote=None, **kwargs):
+    state_file.write_text("name: node-1-dpu-0\n")
+    rel = testing.Relation(
+        "host",
+        remote_app_name="microcloud",
+        remote_units_data=_offered(secret) if remote is None else remote,
+        local_unit_data={"joined": "true"},
+    )
+    stored = testing.StoredState(
+        owner_path="MicroCloudDPUCharm", content={"owner": "microcloud/0"}
+    )
+    return rel, testing.State(
+        relations={rel}, secrets={secret}, networks={_internal()}, stored_states={stored}, **kwargs
+    )
+
+
+def test_relation_broken_unpairs_and_removes_the_filter(snap_commands, placeholder, state_file):
+    calls, _ = snap_commands
+    rel, state = _paired_state(state_file, _token_secret(), resources={placeholder})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    out = ctx.run(ctx.on.relation_broken(rel), state)
+
+    assert ["snap", "stop", "--disable", "lxd-dpu-agent"] in calls
+    assert ["nft", "delete", "table", "inet", "lxd-dpu-agent"] in calls
+    assert not state_file.exists()
+    assert out.unit_status == testing.BlockedStatus("needs host relation")
+
+
+def test_the_owning_host_departing_unpairs(snap_commands, placeholder, state_file):
+    calls, _ = snap_commands
+    # Juju no longer lists the departing unit.
+    rel, state = _paired_state(state_file, _token_secret(), remote={}, resources={placeholder})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    out = ctx.run(ctx.on.relation_departed(rel, remote_unit=0, departing_unit=0), state)
+
+    assert ["snap", "stop", "--disable", "lxd-dpu-agent"] in calls
+    assert not state_file.exists()
+    assert out.unit_status == testing.WaitingStatus("no microcloud unit for host node-1")
+
+
+def test_another_unit_departing_keeps_the_pairing(snap_commands, placeholder, state_file):
+    calls, _ = snap_commands
+    rel, state = _paired_state(state_file, _token_secret(), resources={placeholder})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    out = ctx.run(ctx.on.relation_departed(rel, remote_unit=1, departing_unit=1), state)
+
+    assert ["snap", "stop", "--disable", "lxd-dpu-agent"] not in calls
+    assert state_file.exists()
+    assert out.unit_status == testing.ActiveStatus("paired with node-1")
+
+
+def test_a_failed_unpair_blocks(snap_commands, placeholder, state_file):
+    rel, state = _paired_state(state_file, _token_secret(), resources={placeholder})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    with patch.object(agent, "unpair", side_effect=agent.AgentError("cannot stop the agent")):
+        out = ctx.run(ctx.on.relation_broken(rel), state)
+
+    assert out.unit_status == testing.BlockedStatus("cannot unpair; see juju debug-log")

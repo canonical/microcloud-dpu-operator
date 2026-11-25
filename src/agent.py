@@ -98,3 +98,13 @@ def start() -> None:
     if not active():
         logger.info("Starting the agent")
         _run(["snap", "start", "--enable", SNAP_NAME], "cannot start the agent")
+
+
+def unpair() -> None:
+    """Stop and disable the service and forget the host, so a later relation joins again.
+
+    The key pair stays: LXD pins the agent certificate only at join.
+    """
+    logger.info("Unpairing the agent")
+    _run(["snap", "stop", "--disable", SNAP_NAME], "cannot stop the agent")
+    STATE_FILE.unlink(missing_ok=True)

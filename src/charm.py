@@ -26,7 +26,7 @@ class MicroCloudDPUCharm(ops.CharmBase):
 
     def __init__(self, framework: ops.Framework) -> None:
         super().__init__(framework)
-        self._stored.set_default(resource_digest="")
+        self._stored.set_default(resource_digest="", owner="")
         framework.observe(self.on.install, self._reconcile)
         # nftables tables do not survive a reboot; start puts the filter back.
         framework.observe(self.on.start, self._reconcile)
@@ -35,7 +35,7 @@ class MicroCloudDPUCharm(ops.CharmBase):
         framework.observe(self.on.update_status, self._reconcile)
         framework.observe(self.on[relation.RELATION].relation_joined, self._reconcile)
         framework.observe(self.on[relation.RELATION].relation_changed, self._reconcile)
-        framework.observe(self.on[relation.RELATION].relation_departed, self._reconcile)
+        framework.observe(self.on[relation.RELATION].relation_departed, self._on_host_departed)
         framework.observe(self.on[relation.RELATION].relation_broken, self._reconcile)
         framework.observe(self.on.secret_changed, self._reconcile)
 
@@ -62,6 +62,28 @@ class MicroCloudDPUCharm(ops.CharmBase):
             self._stored.resource_digest = ""
 
         snap.hold()
+
+    def _on_host_departed(self, event: ops.RelationDepartedEvent) -> None:
+        """Unpair when the owning MicroCloud unit leaves: LXD drops its constituents with it."""
+        departing = event.departing_unit
+        if departing is not None and departing.name == self._stored.owner and not self._unpair():
+            return
+
+        self._reconcile(event)
+
+    def _unpair(self) -> bool:
+        """Undo the pairing and the filter; return False and block if that fails."""
+        try:
+            if agent.paired():
+                agent.unpair()
+            firewall.remove()
+        except (agent.AgentError, firewall.FirewallError) as exc:
+            logger.error("Cannot unpair: %s", exc)
+            self.unit.status = ops.BlockedStatus("cannot unpair; see juju debug-log")
+            return False
+
+        self._stored.owner = ""
+        return True
 
     def _reconcile(self, _: ops.EventBase) -> None:
         """Bring the unit to its desired state; the single entry point for every hook."""
@@ -102,6 +124,9 @@ class MicroCloudDPUCharm(ops.CharmBase):
         """Publish this DPU to its host, and report how far pairing has got."""
         rel = self.model.get_relation(relation.RELATION)
         if rel is None:
+            # Also on relation-broken, where ops no longer lists the relation.
+            if not self._unpair():
+                return
             self.unit.status = ops.BlockedStatus(f"needs {relation.RELATION} relation")
             return
 
@@ -125,6 +150,8 @@ class MicroCloudDPUCharm(ops.CharmBase):
         if owner is None:
             self.unit.status = ops.WaitingStatus(f"no microcloud unit for host {host}")
             return
+
+        self._stored.owner = owner.unit.name
 
         if owner.cluster_address is None:
             self.unit.status = ops.WaitingStatus(f"host {host} has no cluster address")
