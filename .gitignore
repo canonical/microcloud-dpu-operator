@@ -1,0 +1,14 @@
+venv/
+build/
+*.charm
+.vscode/
+.tox/
+
+__pycache__/
+*.py[cod]
+
+# Left behind by the tox environments.
+.coverage
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
