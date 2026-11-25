@@ -9,6 +9,7 @@ import pytest
 from ops import testing
 
 import agent
+import firewall
 import snap
 from charm import MicroCloudDPUCharm
 
@@ -254,3 +255,34 @@ def test_a_join_that_cannot_reach_the_host_waits(snap_commands, placeholder):
         "cannot join node-1: Failed connecting to LXD: i/o timeout"
     )
     assert "joined" not in rel.local_unit_data
+
+
+def test_the_agent_port_is_filtered_before_the_join(snap_commands, placeholder):
+    calls, _ = snap_commands
+    secret = _token_secret()
+
+    _relate(remote=_offered(secret), secrets={secret}, resources={placeholder})
+
+    nft = calls.index(["nft", "-f", "-"])
+    assert nft < calls.index(["snap", "run", "lxd-dpu-agent", "join", "eyJ0b2tlbiI6dHJ1ZX0="])
+
+
+def test_waits_for_the_host_cluster_address(snap_commands, placeholder):
+    remote = {0: {"member": "node-1"}}
+
+    state, _ = _relate(remote=remote, resources={placeholder})
+
+    assert state.unit_status == testing.WaitingStatus("host node-1 has no cluster address")
+
+
+def test_a_firewall_failure_blocks_before_the_join(snap_commands, placeholder):
+    calls, _ = snap_commands
+    secret = _token_secret()
+
+    with patch.object(firewall, "apply", side_effect=firewall.FirewallError("boom")):
+        state, _ = _relate(remote=_offered(secret), secrets={secret}, resources={placeholder})
+
+    assert state.unit_status == testing.BlockedStatus(
+        "cannot filter the agent port; see juju debug-log"
+    )
+    assert not any(c[:4] == ["snap", "run", "lxd-dpu-agent", "join"] for c in calls)

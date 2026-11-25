@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 
 import agent
+import firewall
 import snap
 
 
@@ -22,6 +23,13 @@ def config_file(tmp_path):
 def hostname():
     """Name the DPU as the simulator does: <host>-dpu-<n>."""
     with patch("socket.gethostname", return_value="node-1-dpu-0") as mock:
+        yield mock
+
+
+@pytest.fixture(autouse=True)
+def nft():
+    """Have nftables installed."""
+    with patch.object(firewall, "_has_nft", return_value=True) as mock:
         yield mock
 
 

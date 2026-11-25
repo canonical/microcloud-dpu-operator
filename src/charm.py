@@ -11,6 +11,7 @@ from pathlib import Path
 import ops
 
 import agent
+import firewall
 import network
 import relation
 import snap
@@ -27,6 +28,8 @@ class MicroCloudDPUCharm(ops.CharmBase):
         super().__init__(framework)
         self._stored.set_default(resource_digest="")
         framework.observe(self.on.install, self._reconcile)
+        # nftables tables do not survive a reboot; start puts the filter back.
+        framework.observe(self.on.start, self._reconcile)
         framework.observe(self.on.config_changed, self._reconcile)
         framework.observe(self.on.upgrade_charm, self._reconcile)
         framework.observe(self.on.update_status, self._reconcile)
@@ -76,8 +79,9 @@ class MicroCloudDPUCharm(ops.CharmBase):
             self.unit.status = ops.WaitingStatus(f"no address on the {network.BINDING} binding")
             return
 
+        port = int(self.config.get("agent-port", 8443))
         try:
-            listen = network.listen_address(address, int(self.config.get("agent-port", 8443)))
+            listen = network.listen_address(address, port)
         except ValueError as exc:
             self.unit.status = ops.BlockedStatus(f"invalid agent address: {exc}")
             return
@@ -92,9 +96,9 @@ class MicroCloudDPUCharm(ops.CharmBase):
             )
             return
 
-        self._pair(listen)
+        self._pair(listen, port)
 
-    def _pair(self, listen: str) -> None:
+    def _pair(self, listen: str, port: int) -> None:
         """Publish this DPU to its host, and report how far pairing has got."""
         rel = self.model.get_relation(relation.RELATION)
         if rel is None:
@@ -120,6 +124,20 @@ class MicroCloudDPUCharm(ops.CharmBase):
         owner = relation.find_host(rel, host)
         if owner is None:
             self.unit.status = ops.WaitingStatus(f"no microcloud unit for host {host}")
+            return
+
+        if owner.cluster_address is None:
+            self.unit.status = ops.WaitingStatus(f"host {host} has no cluster address")
+            return
+
+        # Before the join: LXD connects back to the agent while it joins.
+        try:
+            firewall.apply(port, owner.cluster_address)
+        except firewall.FirewallError as exc:
+            logger.error("%s", exc)
+            self.unit.status = ops.BlockedStatus(
+                "cannot filter the agent port; see juju debug-log"
+            )
             return
 
         if not agent.paired():
