@@ -8,6 +8,8 @@ import logging
 import subprocess
 from pathlib import Path
 
+import yaml
+
 logger = logging.getLogger(__name__)
 
 SNAP_NAME = "lxd-dpu-agent"
@@ -15,14 +17,18 @@ SNAP_NAME = "lxd-dpu-agent"
 # Must match the "snap-channel" default in charmcraft.yaml, which a unit test checks.
 DEFAULT_CHANNEL = "latest/edge"
 
+# The agent's configuration: `lxd-dpu-agent init` writes it, `join` and the service read it.
+CONFIG_FILE = Path(f"/var/snap/{SNAP_NAME}/common/config.yaml")
+LISTEN_ADDRESS_KEY = "core.https_address"
+
 
 class SnapError(Exception):
     """Raised when a snap command fails."""
 
 
-def _run(cmd: list[str]) -> str:
+def _run(cmd: list[str], stdin: str | None = None) -> str:
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        result = subprocess.run(cmd, input=stdin, capture_output=True, text=True, check=True)
     except subprocess.CalledProcessError as exc:
         raise SnapError(
             f"Command {' '.join(cmd)} failed (rc={exc.returncode}): {exc.stderr.strip()}"
@@ -76,6 +82,22 @@ def install_channel(channel: str) -> None:
     elif tracking != channel:
         logger.info("Moving %s from %s to %s", SNAP_NAME, tracking, channel)
         _run(["snap", "refresh", SNAP_NAME, "--channel", channel])
+
+
+def listen_address() -> str:
+    """Return the address the agent is configured to listen on, or "" if it has none."""
+    try:
+        config = yaml.safe_load(CONFIG_FILE.read_text())
+    except (OSError, yaml.YAMLError):
+        return ""
+    section = config.get("config") if isinstance(config, dict) else None
+    return str(section.get(LISTEN_ADDRESS_KEY, "")) if isinstance(section, dict) else ""
+
+
+def configure(address: str) -> None:
+    """Set the agent's listen address with ``lxd-dpu-agent init --preseed``."""
+    preseed = yaml.safe_dump({"config": {LISTEN_ADDRESS_KEY: address}})
+    _run(["snap", "run", SNAP_NAME, "init", "--preseed"], stdin=preseed)
 
 
 def hold() -> None:

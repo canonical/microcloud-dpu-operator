@@ -1,6 +1,7 @@
 # Copyright 2026 Canonical Ltd.
 # See LICENSE file for licensing details.
 
+import ipaddress
 from unittest.mock import patch
 
 import pytest
@@ -18,7 +19,17 @@ def placeholder(tmp_path):
     return testing.Resource(name="lxd-dpu-agent", path=empty)
 
 
+def _internal(address="fd2b:5d1a:7c93::15"):
+    prefix = 64 if ":" in address else 24
+    subnet = ipaddress.ip_interface(f"{address}/{prefix}").network
+    return testing.Network(
+        "microcloud-internal",
+        bind_addresses=[testing.BindAddress([testing.Address(address, cidr=str(subnet))])],
+    )
+
+
 def _install(**kwargs):
+    kwargs.setdefault("networks", {_internal()})
     ctx = testing.Context(MicroCloudDPUCharm)
     return ctx.run(ctx.on.install(), testing.State(**kwargs))
 
@@ -58,4 +69,39 @@ def test_a_failed_install_blocks(placeholder):
 
     assert state.unit_status == testing.BlockedStatus(
         "cannot install lxd-dpu-agent; see juju debug-log"
+    )
+
+
+PRESEED = ["snap", "run", "lxd-dpu-agent", "init", "--preseed"]
+
+
+def test_install_sets_the_listen_address_from_the_binding(snap_commands, placeholder):
+    calls, _ = snap_commands
+
+    _install(config={"agent-port": 9443}, resources={placeholder})
+
+    assert PRESEED in calls
+    assert snap.listen_address() == "[fd2b:5d1a:7c93::15]:9443"
+
+
+def test_ipv4_gives_an_unbracketed_address(snap_commands, placeholder):
+    _install(networks={_internal("10.0.0.5")}, resources={placeholder})
+
+    assert snap.listen_address() == "10.0.0.5:8443"
+
+
+def test_an_unchanged_listen_address_is_not_set_again(snap_commands, placeholder, config_file):
+    calls, _ = snap_commands
+    config_file.write_text('config:\n  core.https_address: "[fd2b:5d1a:7c93::15]:8443"\n')
+
+    _install(resources={placeholder})
+
+    assert PRESEED not in calls
+
+
+def test_an_invalid_port_blocks(snap_commands, placeholder):
+    state = _install(config={"agent-port": 0}, resources={placeholder})
+
+    assert state.unit_status == testing.BlockedStatus(
+        "invalid agent address: 0 is not a valid port"
     )

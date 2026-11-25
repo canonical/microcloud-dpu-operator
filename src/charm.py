@@ -9,6 +9,7 @@ from pathlib import Path
 
 import ops
 
+import network
 import snap
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,27 @@ class MicroCloudDPUCharm(ops.CharmBase):
             logger.error("Cannot install the agent snap: %s", exc)
             self.unit.status = ops.BlockedStatus(
                 f"cannot install {snap.SNAP_NAME}; see juju debug-log"
+            )
+            return
+
+        address = network.internal_address(self.model)
+        if address is None:
+            self.unit.status = ops.WaitingStatus(f"no address on the {network.BINDING} binding")
+            return
+
+        try:
+            listen = network.listen_address(address, int(self.config.get("agent-port", 8443)))
+        except ValueError as exc:
+            self.unit.status = ops.BlockedStatus(f"invalid agent address: {exc}")
+            return
+
+        try:
+            if snap.listen_address() != listen:
+                snap.configure(listen)
+        except snap.SnapError as exc:
+            logger.error("Cannot configure the agent: %s", exc)
+            self.unit.status = ops.BlockedStatus(
+                f"cannot configure {snap.SNAP_NAME}; see juju debug-log"
             )
             return
 

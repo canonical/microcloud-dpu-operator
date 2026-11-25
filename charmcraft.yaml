@@ -33,6 +33,11 @@ parts:
     build-snaps:
       - astral-uv
 
+extra-bindings:
+  # The network of the hosts' cluster addresses. The agent serves on this
+  # binding's address only, and LXD on the host reaches it there.
+  microcloud-internal:
+
 resources:
   lxd-dpu-agent:
     type: file
@@ -50,3 +55,9 @@ config:
       description: >
         Snap channel for the lxd-dpu-agent snap. Ignored while the
         lxd-dpu-agent resource holds a snap.
+
+    agent-port:
+      type: int
+      default: 8443
+      description: >
+        TCP port the agent serves on, at the "microcloud-internal" binding's address.

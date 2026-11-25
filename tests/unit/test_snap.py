@@ -57,3 +57,28 @@ def test_a_failed_command_raises_snap_error():
 
     with patch("subprocess.run", side_effect=failure), pytest.raises(snap.SnapError, match="boom"):
         snap.install_file(Path("/tmp/x.snap"))
+
+
+def test_listen_address_reads_the_agent_config(config_file):
+    config_file.write_text('config:\n  core.https_address: "[fd2b:5d1a:7c93::15]:8443"\n')
+
+    assert snap.listen_address() == "[fd2b:5d1a:7c93::15]:8443"
+
+
+@pytest.mark.parametrize("content", [None, "", "config: [", "config: none\n", "- a\n"])
+def test_listen_address_is_empty_without_a_valid_config(config_file, content):
+    if content is not None:
+        config_file.write_text(content)
+
+    assert snap.listen_address() == ""
+
+
+def test_configure_passes_a_preseed_on_stdin():
+    with patch("subprocess.run") as run:
+        snap.configure("10.0.0.5:8443")
+
+    cmd = run.call_args.args[0]
+    assert cmd == ["snap", "run", "lxd-dpu-agent", "init", "--preseed"]
+    assert yaml.safe_load(run.call_args.kwargs["input"]) == {
+        "config": {"core.https_address": "10.0.0.5:8443"}
+    }

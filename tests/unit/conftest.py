@@ -6,10 +6,23 @@ from unittest.mock import patch
 
 import pytest
 
+import snap
+
+
+@pytest.fixture(autouse=True)
+def config_file(tmp_path):
+    """Keep the agent's configuration in a temporary directory."""
+    path = tmp_path / "config.yaml"
+    with patch.object(snap, "CONFIG_FILE", path):
+        yield path
+
 
 @pytest.fixture
-def snap_commands():
-    """Record snap commands instead of running them; the snap starts out absent."""
+def snap_commands(config_file):
+    """Record snap commands instead of running them; the snap starts out absent.
+
+    ``init --preseed`` saves its preseed as the agent's configuration.
+    """
     calls: list[list[str]] = []
     listed: dict[str, str] = {}
 
@@ -24,6 +37,8 @@ def snap_commands():
             return subprocess.CompletedProcess(
                 cmd, 0, f"Name Version Rev Tracking Publisher Notes\n{line}\n", ""
             )
+        if cmd[:5] == ["snap", "run", "lxd-dpu-agent", "init", "--preseed"]:
+            config_file.write_text(kwargs["input"])
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     with patch("subprocess.run", side_effect=run):
