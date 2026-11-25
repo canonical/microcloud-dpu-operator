@@ -17,6 +17,13 @@ def config_file(tmp_path):
         yield path
 
 
+@pytest.fixture(autouse=True)
+def hostname():
+    """Name the DPU as the simulator does: <host>-dpu-<n>."""
+    with patch("socket.gethostname", return_value="node-1-dpu-0") as mock:
+        yield mock
+
+
 @pytest.fixture
 def snap_commands(config_file):
     """Record snap commands instead of running them; the snap starts out absent.

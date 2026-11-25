@@ -5,11 +5,13 @@
 """Charm that runs the LXD DPU agent on a BlueField DPU."""
 
 import logging
+import socket
 from pathlib import Path
 
 import ops
 
 import network
+import relation
 import snap
 
 logger = logging.getLogger(__name__)
@@ -27,6 +29,10 @@ class MicroCloudDPUCharm(ops.CharmBase):
         framework.observe(self.on.config_changed, self._reconcile)
         framework.observe(self.on.upgrade_charm, self._reconcile)
         framework.observe(self.on.update_status, self._reconcile)
+        framework.observe(self.on[relation.RELATION].relation_joined, self._reconcile)
+        framework.observe(self.on[relation.RELATION].relation_changed, self._reconcile)
+        framework.observe(self.on[relation.RELATION].relation_departed, self._reconcile)
+        framework.observe(self.on[relation.RELATION].relation_broken, self._reconcile)
 
     def _snap_resource(self) -> Path | None:
         """Return the attached lxd-dpu-agent snap, or None when none or an empty file is attached."""
@@ -84,7 +90,35 @@ class MicroCloudDPUCharm(ops.CharmBase):
             )
             return
 
-        self.unit.status = ops.WaitingStatus("not paired with a host")
+        self._pair(listen)
+
+    def _pair(self, listen: str) -> None:
+        """Publish this DPU to its host, and report how far pairing has got."""
+        rel = self.model.get_relation(relation.RELATION)
+        if rel is None:
+            self.unit.status = ops.BlockedStatus(f"needs {relation.RELATION} relation")
+            return
+
+        # The constituent name is the short hostname: MAAS may hand out an FQDN.
+        name = socket.gethostname().split(".", 1)[0]
+        try:
+            host = relation.derive_host(name, str(self.config.get("host-pattern", "")))
+        except ValueError as exc:
+            self.unit.status = ops.BlockedStatus(str(exc))
+            return
+
+        if host is None:
+            self.unit.status = ops.BlockedStatus(f"cannot derive host from {name}")
+            return
+
+        relation.publish(rel, self.unit, name=name, host=host, address=listen, joined=False)
+
+        owner = relation.find_host(rel, host)
+        if owner is None:
+            self.unit.status = ops.WaitingStatus(f"no microcloud unit for host {host}")
+            return
+
+        self.unit.status = ops.WaitingStatus("waiting for join token")
 
 
 if __name__ == "__main__":  # pragma: nocover

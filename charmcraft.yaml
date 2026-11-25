@@ -38,6 +38,12 @@ extra-bindings:
   # binding's address only, and LXD on the host reaches it there.
   microcloud-internal:
 
+requires:
+  # The MicroCloud unit on the host this DPU sits in. It issues the join token.
+  host:
+    interface: lxd_dpu
+    limit: 1
+
 resources:
   lxd-dpu-agent:
     type: file
@@ -61,3 +67,10 @@ config:
       default: 8443
       description: >
         TCP port the agent serves on, at the "microcloud-internal" binding's address.
+
+    host-pattern:
+      type: string
+      default: "^(?P<host>.+)-dpu-[0-9]+$"
+      description: >
+        Regular expression matched against the DPU's hostname. Its "host" group
+        is the LXD member name of the host the DPU sits in.

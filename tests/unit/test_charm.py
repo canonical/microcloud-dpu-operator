@@ -41,7 +41,7 @@ def test_install_uses_the_channel_and_holds_refreshes(snap_commands, placeholder
 
     assert ["snap", "install", "lxd-dpu-agent", "--channel", "latest/beta"] in calls
     assert ["snap", "refresh", "--hold", "lxd-dpu-agent"] in calls
-    assert state.unit_status == testing.WaitingStatus("not paired with a host")
+    assert state.unit_status == testing.BlockedStatus("needs host relation")
 
 
 def test_an_empty_resource_falls_back_to_the_channel(snap_commands, placeholder):
@@ -105,3 +105,72 @@ def test_an_invalid_port_blocks(snap_commands, placeholder):
     assert state.unit_status == testing.BlockedStatus(
         "invalid agent address: 0 is not a valid port"
     )
+
+
+def _host(member="node-1", **extra):
+    return {"member": member, "cluster-address": "fd2b:5d1a:7c93::10", **extra}
+
+
+def _relate(remote=None, **kwargs):
+    remote = {0: _host()} if remote is None else remote
+    rel = testing.Relation("host", remote_units_data=remote)
+    kwargs.setdefault("networks", {_internal()})
+    ctx = testing.Context(MicroCloudDPUCharm)
+    state = ctx.run(ctx.on.relation_changed(rel), testing.State(relations={rel}, **kwargs))
+    return state, state.get_relation(rel.id)
+
+
+def test_the_dpu_publishes_its_name_host_and_address(snap_commands, placeholder):
+    _, rel = _relate(resources={placeholder})
+
+    assert rel.local_unit_data["name"] == "node-1-dpu-0"
+    assert rel.local_unit_data["host"] == "node-1"
+    assert rel.local_unit_data["address"] == "[fd2b:5d1a:7c93::15]:8443"
+    assert "joined" not in rel.local_unit_data
+
+
+def test_a_short_hostname_is_used_for_an_fqdn(snap_commands, placeholder, hostname):
+    hostname.return_value = "node-1-dpu-0.maas"
+
+    _, rel = _relate(resources={placeholder})
+
+    assert rel.local_unit_data["name"] == "node-1-dpu-0"
+
+
+def test_a_hostname_outside_the_pattern_blocks(snap_commands, placeholder, hostname):
+    hostname.return_value = "bf3-01"
+
+    state, rel = _relate(resources={placeholder})
+
+    assert state.unit_status == testing.BlockedStatus("cannot derive host from bf3-01")
+    assert "name" not in rel.local_unit_data
+
+
+def test_a_custom_pattern_derives_the_host(snap_commands, placeholder, hostname):
+    hostname.return_value = "bf3-node-7"
+
+    _, rel = _relate(
+        config={"host-pattern": r"bf3-(?P<host>node-[0-9]+)"},
+        remote={0: _host("node-7")},
+        resources={placeholder},
+    )
+
+    assert rel.local_unit_data["host"] == "node-7"
+
+
+def test_a_pattern_without_a_host_group_blocks(snap_commands, placeholder):
+    state, _ = _relate(config={"host-pattern": "dpu"}, resources={placeholder})
+
+    assert state.unit_status == testing.BlockedStatus("host-pattern has no (?P<host>...) group")
+
+
+def test_waits_for_the_owning_host(snap_commands, placeholder):
+    state, _ = _relate(remote={0: _host("node-2")}, resources={placeholder})
+
+    assert state.unit_status == testing.WaitingStatus("no microcloud unit for host node-1")
+
+
+def test_waits_for_a_token_from_the_owning_host(snap_commands, placeholder):
+    state, _ = _relate(resources={placeholder})
+
+    assert state.unit_status == testing.WaitingStatus("waiting for join token")
