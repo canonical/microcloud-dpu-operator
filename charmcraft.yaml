@@ -32,3 +32,21 @@ parts:
       - git
     build-snaps:
       - astral-uv
+
+resources:
+  lxd-dpu-agent:
+    type: file
+    filename: lxd-dpu-agent.snap
+    description: >
+      An lxd-dpu-agent snap to install instead of the "snap-channel" one,
+      for testing builds that are not in the store. An empty file means no
+      override, so Charmhub deployments can publish a placeholder revision.
+
+config:
+  options:
+    snap-channel:
+      type: string
+      default: "latest/edge"
+      description: >
+        Snap channel for the lxd-dpu-agent snap. Ignored while the
+        lxd-dpu-agent resource holds a snap.
