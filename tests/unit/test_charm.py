@@ -2,11 +2,13 @@
 # See LICENSE file for licensing details.
 
 import ipaddress
+import json
 from unittest.mock import patch
 
 import pytest
 from ops import testing
 
+import agent
 import snap
 from charm import MicroCloudDPUCharm
 
@@ -111,13 +113,21 @@ def _host(member="node-1", **extra):
     return {"member": member, "cluster-address": "fd2b:5d1a:7c93::10", **extra}
 
 
-def _relate(remote=None, **kwargs):
+def _relate(remote=None, local=None, **kwargs):
     remote = {0: _host()} if remote is None else remote
-    rel = testing.Relation("host", remote_units_data=remote)
+    rel = testing.Relation("host", remote_units_data=remote, local_unit_data=local or {})
     kwargs.setdefault("networks", {_internal()})
     ctx = testing.Context(MicroCloudDPUCharm)
     state = ctx.run(ctx.on.relation_changed(rel), testing.State(relations={rel}, **kwargs))
     return state, state.get_relation(rel.id)
+
+
+def _token_secret(token="eyJ0b2tlbiI6dHJ1ZX0="):
+    return testing.Secret(tracked_content={"token": token}, label="lxd-dpu-token-node-1-dpu-0")
+
+
+def _offered(secret):
+    return {0: _host(tokens=json.dumps({"microcloud-dpu/0": secret.id}))}
 
 
 def test_the_dpu_publishes_its_name_host_and_address(snap_commands, placeholder):
@@ -174,3 +184,73 @@ def test_waits_for_a_token_from_the_owning_host(snap_commands, placeholder):
     state, _ = _relate(resources={placeholder})
 
     assert state.unit_status == testing.WaitingStatus("waiting for join token")
+
+
+def test_the_dpu_joins_with_the_token_and_starts_the_agent(snap_commands, placeholder):
+    calls, _ = snap_commands
+    secret = _token_secret()
+
+    state, rel = _relate(remote=_offered(secret), secrets={secret}, resources={placeholder})
+
+    join = ["snap", "run", "lxd-dpu-agent", "join", "eyJ0b2tlbiI6dHJ1ZX0="]
+    assert ["snap", "stop", "lxd-dpu-agent"] in calls
+    assert calls.index(["snap", "stop", "lxd-dpu-agent"]) < calls.index(join)
+    assert calls[-1] == ["snap", "start", "--enable", "lxd-dpu-agent"]
+    assert rel.local_unit_data["joined"] == "true"
+    assert state.unit_status == testing.ActiveStatus("paired with node-1")
+
+
+def test_a_paired_dpu_does_not_join_again(snap_commands, placeholder, state_file):
+    calls, _ = snap_commands
+    state_file.write_text("name: node-1-dpu-0\n")
+    secret = _token_secret()
+
+    state, rel = _relate(remote=_offered(secret), secrets={secret}, resources={placeholder})
+
+    assert not any(c[:4] == ["snap", "run", "lxd-dpu-agent", "join"] for c in calls)
+    assert ["snap", "start", "--enable", "lxd-dpu-agent"] in calls
+    assert rel.local_unit_data["joined"] == "true"
+    assert state.unit_status == testing.ActiveStatus("paired with node-1")
+
+
+def test_a_token_for_another_unit_is_ignored(snap_commands, placeholder):
+    secret = _token_secret()
+    remote = {0: _host(tokens=json.dumps({"microcloud-dpu/1": secret.id}))}
+
+    state, _ = _relate(remote=remote, secrets={secret}, resources={placeholder})
+
+    assert state.unit_status == testing.WaitingStatus("waiting for join token")
+
+
+def test_an_unreadable_token_waits(snap_commands, placeholder):
+    remote = {0: _host(tokens=json.dumps({"microcloud-dpu/0": "secret:missing"}))}
+
+    state, _ = _relate(remote=remote, resources={placeholder})
+
+    assert state.unit_status == testing.WaitingStatus("waiting for join token")
+
+
+def test_a_failed_join_blocks_without_the_token(snap_commands, placeholder):
+    secret = _token_secret()
+    error = agent.AgentError("LXD rejected the join: Forbidden: token expired")
+
+    with patch.object(agent, "join", side_effect=error):
+        state, rel = _relate(remote=_offered(secret), secrets={secret}, resources={placeholder})
+
+    assert state.unit_status == testing.BlockedStatus(
+        "cannot join node-1: LXD rejected the join: Forbidden: token expired"
+    )
+    assert "joined" not in rel.local_unit_data
+
+
+def test_a_join_that_cannot_reach_the_host_waits(snap_commands, placeholder):
+    secret = _token_secret()
+    error = agent.JoinRetryError("Failed connecting to LXD: i/o timeout")
+
+    with patch.object(agent, "join", side_effect=error):
+        state, rel = _relate(remote=_offered(secret), secrets={secret}, resources={placeholder})
+
+    assert state.unit_status == testing.WaitingStatus(
+        "cannot join node-1: Failed connecting to LXD: i/o timeout"
+    )
+    assert "joined" not in rel.local_unit_data

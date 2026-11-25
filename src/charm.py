@@ -10,6 +10,7 @@ from pathlib import Path
 
 import ops
 
+import agent
 import network
 import relation
 import snap
@@ -33,6 +34,7 @@ class MicroCloudDPUCharm(ops.CharmBase):
         framework.observe(self.on[relation.RELATION].relation_changed, self._reconcile)
         framework.observe(self.on[relation.RELATION].relation_departed, self._reconcile)
         framework.observe(self.on[relation.RELATION].relation_broken, self._reconcile)
+        framework.observe(self.on.secret_changed, self._reconcile)
 
     def _snap_resource(self) -> Path | None:
         """Return the attached lxd-dpu-agent snap, or None when none or an empty file is attached."""
@@ -111,14 +113,59 @@ class MicroCloudDPUCharm(ops.CharmBase):
             self.unit.status = ops.BlockedStatus(f"cannot derive host from {name}")
             return
 
-        relation.publish(rel, self.unit, name=name, host=host, address=listen, joined=False)
+        relation.publish(
+            rel, self.unit, name=name, host=host, address=listen, joined=agent.paired()
+        )
 
         owner = relation.find_host(rel, host)
         if owner is None:
             self.unit.status = ops.WaitingStatus(f"no microcloud unit for host {host}")
             return
 
-        self.unit.status = ops.WaitingStatus("waiting for join token")
+        if not agent.paired():
+            token = self._token(owner)
+            if token is None:
+                self.unit.status = ops.WaitingStatus("waiting for join token")
+                return
+
+            try:
+                agent.join(token)
+            except agent.AgentError as exc:
+                # Every hook retries with the same token; only a refusal needs the operator.
+                logger.error("Cannot join %s: %s", host, exc)
+                retry = isinstance(exc, agent.JoinRetryError)
+                status = ops.WaitingStatus if retry else ops.BlockedStatus
+                self.unit.status = status(f"cannot join {host}: {exc}")
+                return
+
+            relation.publish(rel, self.unit, name=name, host=host, address=listen, joined=True)
+
+        try:
+            agent.start()
+        except agent.AgentError as exc:
+            logger.error("%s", exc)
+            self.unit.status = ops.BlockedStatus(f"{exc}; see juju debug-log")
+            return
+
+        self.unit.status = ops.ActiveStatus(f"paired with {host}")
+
+    def _token(self, owner: relation.Host) -> str | None:
+        """Return the join token the owning host shared with this unit, if any.
+
+        The token stays in memory: it goes to the agent as an argument, never to disk.
+        """
+        secret_id = owner.tokens.get(self.unit.name)
+        if not secret_id:
+            return None
+
+        try:
+            secret = self.model.get_secret(id=secret_id)
+            token = secret.get_content(refresh=True).get("token", "")
+        except ops.ModelError as exc:  # Includes SecretNotFoundError.
+            logger.info("Join token %s is not readable yet: %s", secret_id, exc)
+            return None
+
+        return token or None
 
 
 if __name__ == "__main__":  # pragma: nocover

@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
+import agent
 import snap
 
 
@@ -24,11 +25,20 @@ def hostname():
         yield mock
 
 
+@pytest.fixture(autouse=True)
+def state_file(tmp_path):
+    """Keep the agent's association in a temporary directory."""
+    path = tmp_path / "state.yaml"
+    with patch.object(agent, "STATE_FILE", path):
+        yield path
+
+
 @pytest.fixture
-def snap_commands(config_file):
+def snap_commands(config_file, state_file):
     """Record snap commands instead of running them; the snap starts out absent.
 
-    ``init --preseed`` saves its preseed as the agent's configuration.
+    ``init --preseed`` saves its preseed as the agent's configuration, and a join
+    succeeds and writes the agent's association.
     """
     calls: list[list[str]] = []
     listed: dict[str, str] = {}
@@ -46,6 +56,8 @@ def snap_commands(config_file):
             )
         if cmd[:5] == ["snap", "run", "lxd-dpu-agent", "init", "--preseed"]:
             config_file.write_text(kwargs["input"])
+        if cmd[:4] == ["snap", "run", "lxd-dpu-agent", "join"]:
+            state_file.write_text("name: node-1-dpu-0\n")
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     with patch("subprocess.run", side_effect=run):
