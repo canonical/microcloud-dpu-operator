@@ -2,6 +2,7 @@ name: Build & Test
 
 # Reusable workflow: static analysis, then pack the charm for every platform.
 # BlueField DPUs are arm64; amd64 covers the simulator's DPU VMs.
+# The integration tests run on amd64 only, and only once enabled (see below).
 on:
   workflow_call:
   workflow_dispatch:
@@ -115,5 +116,119 @@ jobs:
         with:
           name: microcloud-dpu-charm-${{ matrix.base }}-${{ matrix.arch }}
           path: "*.charm"
+          if-no-files-found: error
+          retention-days: 7
+
+  integration:
+    name: Integration (ubuntu@${{ matrix.base }})
+    needs: [build]
+    # Off until an LXD channel has the cluster_constituents API and the
+    # microcloud-operator branch has the dpus endpoint. Set the repository
+    # variable DPU_INTEGRATION_TESTS to "true" to turn it on.
+    if: vars.DPU_INTEGRATION_TESTS == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        base: ["26.04"]
+    runs-on: ubuntu-26.04
+    # Above the step limits added up (30 + 45 + 60 + 10), so a slow run fails
+    # in its own step and still uploads its logs.
+    timeout-minutes: 160
+    permissions:
+      contents: read
+    env:
+      BASE: ${{ matrix.base }}
+      # The tests' --lxd-channel default, unless the variable overrides it.
+      LXD_CHANNEL: ${{ vars.DPU_INTEGRATION_LXD_CHANNEL || 'latest/edge/eken' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout microcloud-operator
+        # The host side of the lxd_dpu relation. It is packed here rather than
+        # deployed from Charmhub, so a branch can be tested before release.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: canonical/microcloud-operator
+          ref: ${{ vars.MICROCLOUD_OPERATOR_REF || 'dev' }}
+          path: microcloud-operator
+          persist-credentials: false
+
+      - name: Download packed charm
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: microcloud-dpu-charm-${{ matrix.base }}-amd64
+
+      - name: Install tox
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y tox
+
+      - name: Hold background updates
+        # A snap refreshing or unattended-upgrades running mid-test reads as a
+        # charm failure.
+        run: |
+          sudo snap refresh --hold
+          sudo systemctl mask --now unattended-upgrades.service || true
+
+      - name: Free disk space
+        # Hosted runners start with about 14 GB free, and LXD's dir pool keeps
+        # a full copy of every machine's root filesystem.
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache /usr/local/share/boost
+          df -h /
+
+      - name: Provision Juju and LXD
+        timeout-minutes: 30
+        run: |
+          sudo snap install --classic concierge
+          sudo concierge prepare -c concierge.yaml --verbose
+
+      - name: Pack microcloud-operator
+        timeout-minutes: 45
+        working-directory: microcloud-operator
+        run: charmcraft pack --verbose --platform="ubuntu@${BASE}:amd64"
+
+      - name: Run integration tests
+        timeout-minutes: 60
+        run: |
+          # Each artifact or pack holds exactly one charm: this job's platform.
+          charm="$(ls ./microcloud-dpu_*.charm)"
+          microcloud="$(ls microcloud-operator/microcloud_*.charm)"
+          mkdir -p logs
+          tox -e integration -- \
+            --charm "${charm}" \
+            --microcloud-charm "${microcloud}" \
+            --lxd-channel "${LXD_CHANNEL}" \
+            --base "ubuntu@${BASE}" \
+            --juju-dump-logs logs/ \
+            --juju-switch \
+            --no-juju-teardown
+
+      - name: Collect diagnostics
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: |
+          # The tests leave their model in place and current (--juju-switch,
+          # --no-juju-teardown), so these read it; the runner is thrown away.
+          # Best effort: a failure here must not mask the test result.
+          mkdir -p logs
+          juju models >logs/juju-models.txt 2>&1 || true
+          juju status --relations >logs/juju-status.txt 2>&1 || true
+          juju debug-log --replay --no-tail >logs/juju-debug-log.txt 2>&1 || true
+          df -h >logs/df.txt 2>&1 || true
+          snap list >logs/snap-list.txt 2>&1 || true
+          sudo lxc list --all-projects 2>&1 | tee logs/lxc-list.txt >/dev/null || true
+
+      - name: Upload test logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-integration-${{ matrix.base }}
+          path: logs/
           if-no-files-found: error
           retention-days: 7

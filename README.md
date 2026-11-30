@@ -167,3 +167,17 @@ tox -e integration -- \
 | `--lxd-channel` | `latest/edge/eken` | MicroCloud's LXD channel. It needs `cluster_constituents`. |
 | `--lxd-binaries` | | A directory with `lxd` and `lxc` built from LXD source, and any shared library they need that the snap lacks, such as the `libdqlite.so.0` from LXD's `make deps`. Once MicroCloud forms its cluster, they replace the binaries of its LXD snap (`snap try`). Use it to test an LXD change that no channel has yet. |
 | `--base` | `ubuntu@26.04` | Base of every machine. |
+
+`concierge.yaml` provisions Juju and LXD for them: `sudo concierge prepare -c concierge.yaml`.
+
+In CI they run on amd64 for each base, against microcloud-operator packed from
+its `dev` branch, LXD from `latest/edge/eken` and the agent from the charm's
+`snap-channel`. The job is off until those carry the `dpus` endpoint, the
+`cluster_constituents` API and the agent. Turn it on with these repository
+variables:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DPU_INTEGRATION_TESTS` | | `true` runs the job. |
+| `MICROCLOUD_OPERATOR_REF` | `dev` | The microcloud-operator ref to pack. |
+| `DPU_INTEGRATION_LXD_CHANNEL` | `latest/edge/eken` | Passed as `--lxd-channel`. |
