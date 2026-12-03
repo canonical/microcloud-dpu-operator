@@ -1,0 +1,84 @@
+# Copyright 2026 Canonical Ltd.
+# See LICENSE file for licensing details.
+
+import subprocess
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+import yaml
+
+import snap
+
+
+def test_default_channel_matches_charmcraft_yaml():
+    charmcraft = yaml.safe_load((Path(__file__).parents[2] / "charmcraft.yaml").read_text())
+
+    assert charmcraft["config"]["options"]["snap-channel"]["default"] == snap.DEFAULT_CHANNEL
+
+
+def test_install_channel_installs_an_absent_snap(snap_commands):
+    calls, _ = snap_commands
+
+    snap.install_channel("latest/edge")
+
+    assert calls[-1] == ["snap", "install", "lxd-dpu-agent", "--channel", "latest/edge"]
+
+
+def test_install_channel_leaves_a_snap_on_its_channel_alone(snap_commands):
+    calls, listed = snap_commands
+    listed.update(rev="12", tracking="latest/edge")
+
+    snap.install_channel("latest/edge")
+
+    assert [c for c in calls if c[1] in ("install", "refresh")] == []
+
+
+def test_install_channel_moves_a_snap_to_a_new_channel(snap_commands):
+    calls, listed = snap_commands
+    listed.update(rev="12", tracking="latest/edge")
+
+    snap.install_channel("latest/beta")
+
+    assert calls[-1] == ["snap", "refresh", "lxd-dpu-agent", "--channel", "latest/beta"]
+
+
+def test_install_channel_amends_a_local_revision(snap_commands):
+    calls, listed = snap_commands
+    listed.update(rev="x3", tracking="-")
+
+    snap.install_channel("latest/edge")
+
+    assert calls[-1] == ["snap", "refresh", "--amend", "lxd-dpu-agent", "--channel", "latest/edge"]
+
+
+def test_a_failed_command_raises_snap_error():
+    failure = subprocess.CalledProcessError(1, ["snap"], stderr="boom")
+
+    with patch("subprocess.run", side_effect=failure), pytest.raises(snap.SnapError, match="boom"):
+        snap.install_file(Path("/tmp/x.snap"))
+
+
+def test_listen_address_reads_the_agent_config(config_file):
+    config_file.write_text('config:\n  core.https_address: "[fd2b:5d1a:7c93::15]:8443"\n')
+
+    assert snap.listen_address() == "[fd2b:5d1a:7c93::15]:8443"
+
+
+@pytest.mark.parametrize("content", [None, "", "config: [", "config: none\n", "- a\n"])
+def test_listen_address_is_empty_without_a_valid_config(config_file, content):
+    if content is not None:
+        config_file.write_text(content)
+
+    assert snap.listen_address() == ""
+
+
+def test_configure_passes_a_preseed_on_stdin():
+    with patch("subprocess.run") as run:
+        snap.configure("10.0.0.5:8443")
+
+    cmd = run.call_args.args[0]
+    assert cmd == ["snap", "run", "lxd-dpu-agent", "init", "--preseed"]
+    assert yaml.safe_load(run.call_args.kwargs["input"]) == {
+        "config": {"core.https_address": "10.0.0.5:8443"}
+    }

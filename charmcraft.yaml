@@ -1,0 +1,63 @@
+# Copyright 2026 Canonical Ltd.
+# See LICENSE file for licensing details.
+
+name: microcloud-dpu
+title: MicroCloud DPU
+type: charm
+subordinate: false
+
+summary: Run the LXD DPU agent on a BlueField DPU of a MicroCloud host.
+
+description: |
+  The MicroCloud DPU charm runs on a BlueField-3 DPU in DPU mode. It installs
+  the lxd-dpu-agent snap, which lets LXD manage the scalable functions of its
+  instances' NICs on the DPU, and serves the agent on the DPU's microcloud-internal address.
+
+links:
+  source: https://github.com/canonical/microcloud-dpu-operator
+  issues: https://github.com/canonical/microcloud-dpu-operator/issues
+
+assumes:
+  - juju >= 3.6
+
+platforms:
+  ubuntu@26.04:amd64:
+  ubuntu@26.04:arm64:
+
+parts:
+  charm:
+    source: .
+    plugin: uv
+    build-packages:
+      - git
+    build-snaps:
+      - astral-uv
+
+extra-bindings:
+  # The network of the hosts' cluster addresses. The agent serves on this
+  # binding's address only, and LXD on the host reaches it there.
+  microcloud-internal:
+
+resources:
+  lxd-dpu-agent:
+    type: file
+    filename: lxd-dpu-agent.snap
+    description: >
+      An lxd-dpu-agent snap to install instead of the "snap-channel" one,
+      for testing builds that are not in the store. An empty file means no
+      override, so Charmhub deployments can publish a placeholder revision.
+
+config:
+  options:
+    snap-channel:
+      type: string
+      default: "latest/edge"
+      description: >
+        Snap channel for the lxd-dpu-agent snap. Ignored while the
+        lxd-dpu-agent resource holds a snap.
+
+    agent-port:
+      type: int
+      default: 8443
+      description: >
+        TCP port the agent serves on, at the "microcloud-internal" binding's address.
