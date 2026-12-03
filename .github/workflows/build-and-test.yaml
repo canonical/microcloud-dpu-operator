@@ -90,10 +90,14 @@ jobs:
       - name: Analyse charm
         # "entrypoint" and "pydeps" are charmcraft bugs with the uv plugin, not
         # charm bugs; microcloud-operator ignores them for the same reason.
+        # "pip-check" runs charmcraft's own Python 3.12 inside the charm's 3.14
+        # venv. On a 26.04 runner that interpreter can't find its standard
+        # library and exits 1, and elsewhere it can't see the 3.14 packages, so
+        # the check fails or proves nothing.
         run: |
           for charm in ./*.charm; do
             echo "::group::analyse $charm"
-            charmcraft analyse --ignore entrypoint,pydeps "$charm"
+            charmcraft analyse --ignore entrypoint,pydeps,pip-check "$charm"
             echo "::endgroup::"
           done
 
