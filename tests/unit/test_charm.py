@@ -2,11 +2,14 @@
 # See LICENSE file for licensing details.
 
 import ipaddress
+import json
 from unittest.mock import patch
 
 import pytest
 from ops import testing
 
+import agent
+import firewall
 import snap
 from charm import MicroCloudDPUCharm
 
@@ -41,7 +44,7 @@ def test_install_uses_the_channel_and_holds_refreshes(snap_commands, placeholder
 
     assert ["snap", "install", "lxd-dpu-agent", "--channel", "latest/beta"] in calls
     assert ["snap", "refresh", "--hold", "lxd-dpu-agent"] in calls
-    assert state.unit_status == testing.WaitingStatus("not paired with a host")
+    assert state.unit_status == testing.BlockedStatus("needs host relation")
 
 
 def test_an_empty_resource_falls_back_to_the_channel(snap_commands, placeholder):
@@ -105,3 +108,300 @@ def test_an_invalid_port_blocks(snap_commands, placeholder):
     assert state.unit_status == testing.BlockedStatus(
         "invalid agent address: 0 is not a valid port"
     )
+
+
+def _host(member="node-1", **extra):
+    return {"member": member, "cluster-address": "fd2b:5d1a:7c93::10", **extra}
+
+
+def _relate(remote=None, local=None, **kwargs):
+    remote = {0: _host()} if remote is None else remote
+    rel = testing.Relation("host", remote_units_data=remote, local_unit_data=local or {})
+    kwargs.setdefault("networks", {_internal()})
+    ctx = testing.Context(MicroCloudDPUCharm)
+    state = ctx.run(ctx.on.relation_changed(rel), testing.State(relations={rel}, **kwargs))
+    return state, state.get_relation(rel.id)
+
+
+def _token_secret(token="eyJ0b2tlbiI6dHJ1ZX0="):
+    return testing.Secret(tracked_content={"token": token}, label="lxd-dpu-token-node-1-dpu-0")
+
+
+def _offered(secret):
+    return {0: _host(tokens=json.dumps({"microcloud-dpu/0": secret.id}))}
+
+
+def test_the_dpu_publishes_its_name_host_and_address(snap_commands, placeholder):
+    _, rel = _relate(resources={placeholder})
+
+    assert rel.local_unit_data["name"] == "node-1-dpu-0"
+    assert rel.local_unit_data["host"] == "node-1"
+    assert rel.local_unit_data["address"] == "[fd2b:5d1a:7c93::15]:8443"
+    assert "joined" not in rel.local_unit_data
+
+
+def test_a_short_hostname_is_used_for_an_fqdn(snap_commands, placeholder, hostname):
+    hostname.return_value = "node-1-dpu-0.maas"
+
+    _, rel = _relate(resources={placeholder})
+
+    assert rel.local_unit_data["name"] == "node-1-dpu-0"
+
+
+def test_a_hostname_outside_the_pattern_blocks(snap_commands, placeholder, hostname):
+    hostname.return_value = "bf3-01"
+
+    state, rel = _relate(resources={placeholder})
+
+    assert state.unit_status == testing.BlockedStatus("cannot derive host from bf3-01")
+    assert "name" not in rel.local_unit_data
+
+
+def test_a_custom_pattern_derives_the_host(snap_commands, placeholder, hostname):
+    hostname.return_value = "bf3-node-7"
+
+    _, rel = _relate(
+        config={"host-pattern": r"bf3-(?P<host>node-[0-9]+)"},
+        remote={0: _host("node-7")},
+        resources={placeholder},
+    )
+
+    assert rel.local_unit_data["host"] == "node-7"
+
+
+def test_a_pattern_without_a_host_group_blocks(snap_commands, placeholder):
+    state, _ = _relate(config={"host-pattern": "dpu"}, resources={placeholder})
+
+    assert state.unit_status == testing.BlockedStatus("host-pattern has no (?P<host>...) group")
+
+
+def test_waits_for_the_owning_host(snap_commands, placeholder):
+    state, _ = _relate(remote={0: _host("node-2")}, resources={placeholder})
+
+    assert state.unit_status == testing.WaitingStatus("no microcloud unit for host node-1")
+
+
+def test_waits_for_a_token_from_the_owning_host(snap_commands, placeholder):
+    state, _ = _relate(resources={placeholder})
+
+    assert state.unit_status == testing.WaitingStatus("waiting for join token")
+
+
+def test_the_dpu_joins_with_the_token_and_starts_the_agent(snap_commands, placeholder):
+    calls, _ = snap_commands
+    secret = _token_secret()
+
+    state, rel = _relate(remote=_offered(secret), secrets={secret}, resources={placeholder})
+
+    join = ["snap", "run", "lxd-dpu-agent", "join", "eyJ0b2tlbiI6dHJ1ZX0="]
+    assert ["snap", "stop", "lxd-dpu-agent"] in calls
+    assert calls.index(["snap", "stop", "lxd-dpu-agent"]) < calls.index(join)
+    assert calls[-1] == ["snap", "start", "--enable", "lxd-dpu-agent"]
+    assert rel.local_unit_data["joined"] == "true"
+    assert state.unit_status == testing.ActiveStatus("paired with node-1")
+
+
+def test_a_paired_dpu_does_not_join_again(snap_commands, placeholder, state_file):
+    calls, _ = snap_commands
+    state_file.write_text("name: node-1-dpu-0\n")
+    secret = _token_secret()
+
+    state, rel = _relate(remote=_offered(secret), secrets={secret}, resources={placeholder})
+
+    assert not any(c[:4] == ["snap", "run", "lxd-dpu-agent", "join"] for c in calls)
+    assert ["snap", "start", "--enable", "lxd-dpu-agent"] in calls
+    assert rel.local_unit_data["joined"] == "true"
+    assert state.unit_status == testing.ActiveStatus("paired with node-1")
+
+
+def test_a_token_for_another_unit_is_ignored(snap_commands, placeholder):
+    secret = _token_secret()
+    remote = {0: _host(tokens=json.dumps({"microcloud-dpu/1": secret.id}))}
+
+    state, _ = _relate(remote=remote, secrets={secret}, resources={placeholder})
+
+    assert state.unit_status == testing.WaitingStatus("waiting for join token")
+
+
+def test_an_unreadable_token_waits(snap_commands, placeholder):
+    remote = {0: _host(tokens=json.dumps({"microcloud-dpu/0": "secret:missing"}))}
+
+    state, _ = _relate(remote=remote, resources={placeholder})
+
+    assert state.unit_status == testing.WaitingStatus("waiting for join token")
+
+
+def test_a_failed_join_blocks_without_the_token(snap_commands, placeholder):
+    secret = _token_secret()
+    error = agent.AgentError("LXD rejected the join: Forbidden: token expired")
+
+    with patch.object(agent, "join", side_effect=error):
+        state, rel = _relate(remote=_offered(secret), secrets={secret}, resources={placeholder})
+
+    assert state.unit_status == testing.BlockedStatus(
+        "cannot join node-1: LXD rejected the join: Forbidden: token expired"
+    )
+    assert "joined" not in rel.local_unit_data
+
+
+def test_a_join_that_cannot_reach_the_host_waits(snap_commands, placeholder):
+    secret = _token_secret()
+    error = agent.JoinRetryError("Failed connecting to LXD: i/o timeout")
+
+    with patch.object(agent, "join", side_effect=error):
+        state, rel = _relate(remote=_offered(secret), secrets={secret}, resources={placeholder})
+
+    assert state.unit_status == testing.WaitingStatus(
+        "cannot join node-1: Failed connecting to LXD: i/o timeout"
+    )
+    assert "joined" not in rel.local_unit_data
+
+
+def test_the_agent_port_is_filtered_before_the_join(snap_commands, placeholder):
+    calls, _ = snap_commands
+    secret = _token_secret()
+
+    _relate(remote=_offered(secret), secrets={secret}, resources={placeholder})
+
+    nft = calls.index(["nft", "-f", "-"])
+    assert nft < calls.index(["snap", "run", "lxd-dpu-agent", "join", "eyJ0b2tlbiI6dHJ1ZX0="])
+
+
+def test_waits_for_the_host_cluster_address(snap_commands, placeholder):
+    remote = {0: {"member": "node-1"}}
+
+    state, _ = _relate(remote=remote, resources={placeholder})
+
+    assert state.unit_status == testing.WaitingStatus("host node-1 has no cluster address")
+
+
+def test_a_firewall_failure_blocks_before_the_join(snap_commands, placeholder):
+    calls, _ = snap_commands
+    secret = _token_secret()
+
+    with patch.object(firewall, "apply", side_effect=firewall.FirewallError("boom")):
+        state, _ = _relate(remote=_offered(secret), secrets={secret}, resources={placeholder})
+
+    assert state.unit_status == testing.BlockedStatus(
+        "cannot filter the agent port; see juju debug-log"
+    )
+    assert not any(c[:4] == ["snap", "run", "lxd-dpu-agent", "join"] for c in calls)
+
+
+def _paired_state(state_file, secret, remote=None, address="[fd2b:5d1a:7c93::15]:8443", **kwargs):
+    state_file.write_text("name: node-1-dpu-0\n")
+    rel = testing.Relation(
+        "host",
+        remote_app_name="microcloud",
+        remote_units_data=_offered(secret) if remote is None else remote,
+        local_unit_data={"joined": "true"},
+    )
+    stored = testing.StoredState(
+        owner_path="MicroCloudDPUCharm",
+        content={"owner": "microcloud/0", "paired_address": address},
+    )
+    return rel, testing.State(
+        relations={rel}, secrets={secret}, networks={_internal()}, stored_states={stored}, **kwargs
+    )
+
+
+def test_relation_broken_unpairs_and_removes_the_filter(snap_commands, placeholder, state_file):
+    calls, _ = snap_commands
+    rel, state = _paired_state(state_file, _token_secret(), resources={placeholder})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    out = ctx.run(ctx.on.relation_broken(rel), state)
+
+    assert ["snap", "stop", "--disable", "lxd-dpu-agent"] in calls
+    assert ["nft", "delete", "table", "inet", "lxd-dpu-agent"] in calls
+    assert not state_file.exists()
+    assert out.unit_status == testing.BlockedStatus("needs host relation")
+
+
+def test_the_owning_host_departing_unpairs(snap_commands, placeholder, state_file):
+    calls, _ = snap_commands
+    # Juju no longer lists the departing unit.
+    rel, state = _paired_state(state_file, _token_secret(), remote={}, resources={placeholder})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    out = ctx.run(ctx.on.relation_departed(rel, remote_unit=0, departing_unit=0), state)
+
+    assert ["snap", "stop", "--disable", "lxd-dpu-agent"] in calls
+    assert not state_file.exists()
+    assert out.unit_status == testing.WaitingStatus("no microcloud unit for host node-1")
+
+
+def test_another_unit_departing_keeps_the_pairing(snap_commands, placeholder, state_file):
+    calls, _ = snap_commands
+    rel, state = _paired_state(state_file, _token_secret(), resources={placeholder})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    out = ctx.run(ctx.on.relation_departed(rel, remote_unit=1, departing_unit=1), state)
+
+    assert ["snap", "stop", "--disable", "lxd-dpu-agent"] not in calls
+    assert state_file.exists()
+    assert out.unit_status == testing.ActiveStatus("paired with node-1")
+
+
+def test_a_failed_unpair_blocks(snap_commands, placeholder, state_file):
+    rel, state = _paired_state(state_file, _token_secret(), resources={placeholder})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    with patch.object(agent, "unpair", side_effect=agent.AgentError("cannot stop the agent")):
+        out = ctx.run(ctx.on.relation_broken(rel), state)
+
+    assert out.unit_status == testing.BlockedStatus("cannot unpair; see juju debug-log")
+
+
+def test_refresh_pairing_forgets_the_host_and_waits_for_a_new_token(
+    snap_commands, placeholder, state_file
+):
+    calls, _ = snap_commands
+    # The host has dropped the old token after the first pairing.
+    remote = {0: _host()}
+    rel, state = _paired_state(state_file, _token_secret(), remote=remote, resources={placeholder})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    out = ctx.run(ctx.on.action("refresh-pairing"), state)
+
+    assert ["snap", "stop", "--disable", "lxd-dpu-agent"] in calls
+    assert not state_file.exists()
+    assert "joined" not in out.get_relation(rel.id).local_unit_data
+    assert ctx.action_results == {"status": "waiting for join token"}
+
+
+def test_refresh_pairing_fails_when_unpair_fails(snap_commands, placeholder, state_file):
+    _, state = _paired_state(state_file, _token_secret(), resources={placeholder})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    with (
+        patch.object(agent, "unpair", side_effect=agent.AgentError("boom")),
+        pytest.raises(testing.ActionFailed, match="cannot unpair"),
+    ):
+        ctx.run(ctx.on.action("refresh-pairing"), state)
+
+
+def test_a_new_agent_address_re_pairs(snap_commands, placeholder, state_file):
+    calls, _ = snap_commands
+    secret = _token_secret()
+    rel, state = _paired_state(
+        state_file, secret, address="[fd2b:5d1a:7c93::99]:8443", resources={placeholder}
+    )
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    out = ctx.run(ctx.on.relation_changed(rel), state)
+
+    stop = calls.index(["snap", "stop", "--disable", "lxd-dpu-agent"])
+    assert stop < calls.index(["snap", "run", "lxd-dpu-agent", "join", "eyJ0b2tlbiI6dHJ1ZX0="])
+    assert out.get_relation(rel.id).local_unit_data["address"] == "[fd2b:5d1a:7c93::15]:8443"
+    assert out.unit_status == testing.ActiveStatus("paired with node-1")
+
+
+def test_an_unchanged_address_keeps_the_pairing(snap_commands, placeholder, state_file):
+    calls, _ = snap_commands
+    rel, state = _paired_state(state_file, _token_secret(), resources={placeholder})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    ctx.run(ctx.on.relation_changed(rel), state)
+
+    assert ["snap", "stop", "--disable", "lxd-dpu-agent"] not in calls
