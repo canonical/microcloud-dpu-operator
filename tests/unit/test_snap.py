@@ -82,3 +82,41 @@ def test_configure_passes_a_preseed_on_stdin():
     assert yaml.safe_load(run.call_args.kwargs["input"]) == {
         "config": {"core.https_address": "10.0.0.5:8443"}
     }
+
+
+def test_connections_lists_the_slots_of_each_plug():
+    output = (
+        "Interface             Plug                           Slot                  Notes\n"
+        "content[ovn-chassis]  lxd-dpu-agent:ovn-chassis      microovn:ovn-chassis  manual\n"
+        "content[ovn-env]      lxd-dpu-agent:ovn-env          -                     -\n"
+        "network-control       lxd-dpu-agent:network-control  :network-control      manual\n"
+        "network               microovn:network               :network              -\n"
+    )
+    with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, output, "")):
+        assert snap.connections() == {
+            "ovn-chassis": {"microovn:ovn-chassis"},
+            "ovn-env": set(),
+            "network-control": {":network-control"},
+        }
+
+
+def test_a_content_plug_connected_elsewhere_is_connected_to_microovn(snap_commands, snaps):
+    calls, _ = snap_commands
+    snaps.connections["ovn-env"] = {"other:ovn-env"}
+    for plug in snap.SYSTEM_PLUGS:
+        snaps.connections[plug] = {f":{plug}"}
+
+    assert snap.connect_plugs(microovn=True)
+
+    assert [c for c in calls if c[:2] == ["snap", "connect"]] == [
+        ["snap", "connect", "lxd-dpu-agent:ovn-chassis", "microovn:ovn-chassis"],
+        ["snap", "connect", "lxd-dpu-agent:ovn-certificates", "microovn:ovn-certificates"],
+        ["snap", "connect", "lxd-dpu-agent:ovn-env", "microovn:ovn-env"],
+    ]
+
+
+def test_connect_plugs_reports_nothing_added(snap_commands, snaps):
+    for plug in snap.SYSTEM_PLUGS:
+        snaps.connections[plug] = {f":{plug}"}
+
+    assert not snap.connect_plugs(microovn=False)

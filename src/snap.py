@@ -21,6 +21,15 @@ DEFAULT_CHANNEL = "latest/edge"
 CONFIG_FILE = Path(f"/var/snap/{SNAP_NAME}/common/config.yaml")
 LISTEN_ADDRESS_KEY = "core.https_address"
 
+# The agent's plugs that snapd does not connect itself. It manages the DPU's
+# links with network-control and reads their state with system-observe.
+SYSTEM_PLUGS = ("network-control", "system-observe")
+
+# The agent's content plugs, each connected to the MicroOVN slot of the same
+# name: the OVS and OVN sockets it drives, the certificates and the environment.
+MICROOVN_SNAP = "microovn"
+MICROOVN_PLUGS = ("ovn-chassis", "ovn-certificates", "ovn-env")
+
 
 class SnapError(Exception):
     """Raised when a snap command fails."""
@@ -35,6 +44,14 @@ def _run(cmd: list[str], stdin: str | None = None) -> str:
         ) from exc
 
     return result.stdout.strip()
+
+
+def microovn_installed() -> bool:
+    """Return whether the MicroOVN snap is installed on the DPU."""
+    result = subprocess.run(
+        ["snap", "list", MICROOVN_SNAP], capture_output=True, text=True, check=False
+    )
+    return result.returncode == 0
 
 
 def installed() -> tuple[str, str] | None:
@@ -98,6 +115,46 @@ def configure(address: str) -> None:
     """Set the agent's listen address with ``lxd-dpu-agent init --preseed``."""
     preseed = yaml.safe_dump({"config": {LISTEN_ADDRESS_KEY: address}})
     _run(["snap", "run", SNAP_NAME, "init", "--preseed"], stdin=preseed)
+
+
+def connections() -> dict[str, set[str]]:
+    """Return each of the agent's plugs and the slots it is connected to."""
+    output = _run(["snap", "connections", SNAP_NAME])
+    plugs: dict[str, set[str]] = {}
+    # Interface  Plug  Slot  Notes, with "-" for a plug that is not connected.
+    for line in output.splitlines()[1:]:
+        fields = line.split()
+        if len(fields) < 3 or not fields[1].startswith(f"{SNAP_NAME}:"):
+            continue
+        slots = plugs.setdefault(fields[1].split(":", 1)[1], set())
+        if fields[2] != "-":
+            slots.add(fields[2])
+
+    return plugs
+
+
+def connect_plugs(microovn: bool) -> bool:
+    """Connect the agent's system plugs, and its content plugs if MicroOVN is installed.
+
+    Returns whether a connection was added.
+    """
+    wanted = [(plug, None) for plug in SYSTEM_PLUGS]
+    if microovn:
+        wanted += [(plug, f"{MICROOVN_SNAP}:{plug}") for plug in MICROOVN_PLUGS]
+
+    current = connections()
+    added = False
+    for plug, slot in wanted:
+        # A system plug may be connected to any slot; a content plug only to MicroOVN's.
+        slots = current.get(plug, set())
+        if slot in slots or (slot is None and slots):
+            continue
+
+        logger.info("Connecting %s:%s", SNAP_NAME, plug)
+        _run(["snap", "connect", f"{SNAP_NAME}:{plug}", *([slot] if slot else [])])
+        added = True
+
+    return added
 
 
 def hold() -> None:

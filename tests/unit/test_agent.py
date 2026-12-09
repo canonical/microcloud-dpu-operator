@@ -119,3 +119,10 @@ def test_unpair_disables_the_service_and_forgets_the_host(state_file):
     assert run.call_args_list[0].args[0] == ["snap", "stop", "--disable", "lxd-dpu-agent"]
     assert not state_file.exists()
     assert key.exists()
+
+
+def test_restart_restarts_the_service():
+    with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "", "")) as run:
+        agent.restart()
+
+    assert run.call_args.args[0] == ["snap", "restart", "lxd-dpu-agent"]

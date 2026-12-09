@@ -18,6 +18,9 @@ import snap
 
 logger = logging.getLogger(__name__)
 
+# How a problem found after pairing weighs on the unit's status, least first.
+_SEVERITY = (ops.ActiveStatus, ops.WaitingStatus, ops.BlockedStatus)
+
 
 class MicroCloudDPUCharm(ops.CharmBase):
     """Reconciles the LXD DPU agent on this DPU."""
@@ -27,6 +30,8 @@ class MicroCloudDPUCharm(ops.CharmBase):
     def __init__(self, framework: ops.Framework) -> None:
         super().__init__(framework)
         self._stored.set_default(resource_digest="", owner="", paired_address="")
+        # Problems that do not stop pairing, reported with it in the unit's status.
+        self._notes: list[tuple[type[ops.StatusBase], str]] = []
         framework.observe(self.on.install, self._reconcile)
         # nftables tables do not survive a reboot; start puts the filter back.
         framework.observe(self.on.start, self._reconcile)
@@ -98,6 +103,7 @@ class MicroCloudDPUCharm(ops.CharmBase):
 
     def _reconcile(self, _: ops.EventBase) -> None:
         """Bring the unit to its desired state; the single entry point for every hook."""
+        self._notes = []
         try:
             self._install_snap()
         except snap.SnapError as exc:
@@ -106,6 +112,8 @@ class MicroCloudDPUCharm(ops.CharmBase):
                 f"cannot install {snap.SNAP_NAME}; see juju debug-log"
             )
             return
+
+        self._connect_plugs(snap.microovn_installed())
 
         address = network.internal_address(self.model)
         if address is None:
@@ -130,6 +138,20 @@ class MicroCloudDPUCharm(ops.CharmBase):
             return
 
         self._pair(listen, port)
+
+    def _connect_plugs(self, microovn: bool) -> None:
+        """Keep the agent's plugs connected, and restart a running agent that gained one.
+
+        A failure does not stop pairing; it shows in the status once the DPU is paired.
+        """
+        try:
+            if snap.connect_plugs(microovn) and agent.active():
+                agent.restart()
+        except (snap.SnapError, agent.AgentError) as exc:
+            logger.error("Cannot connect the agent's interfaces: %s", exc)
+            self._notes.append(
+                (ops.BlockedStatus, "cannot connect the agent's interfaces; see juju debug-log")
+            )
 
     def _pair(self, listen: str, port: int) -> None:
         """Publish this DPU to its host, and report how far pairing has got."""
@@ -211,7 +233,11 @@ class MicroCloudDPUCharm(ops.CharmBase):
             self.unit.status = ops.BlockedStatus(f"{exc}; see juju debug-log")
             return
 
-        self.unit.status = ops.ActiveStatus(f"paired with {host}")
+        status, message = ops.ActiveStatus, f"paired with {host}"
+        for kind, note in self._notes:
+            message += f"; {note}"
+            status = max(status, kind, key=_SEVERITY.index)
+        self.unit.status = status(message)
 
     def _token(self, owner: relation.Host) -> str | None:
         """Return the join token the owning host shared with this unit, if any.

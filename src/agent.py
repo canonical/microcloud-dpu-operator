@@ -100,6 +100,12 @@ def start() -> None:
         _run(["snap", "start", "--enable", SNAP_NAME], "cannot start the agent")
 
 
+def restart() -> None:
+    """Restart the running agent, so it sees newly connected interfaces."""
+    logger.info("Restarting the agent")
+    _run(["snap", "restart", SNAP_NAME], "cannot restart the agent")
+
+
 def unpair() -> None:
     """Stop and disable the service and forget the host, so a later relation joins again.
 

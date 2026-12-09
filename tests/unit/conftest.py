@@ -41,8 +41,37 @@ def state_file(tmp_path):
         yield path
 
 
+class FakeSnaps:
+    """Other snaps on the DPU, and the agent's interface connections."""
+
+    def __init__(self):
+        self.microovn = False
+        # Plug -> connected slots. snapd lists every plug of the agent.
+        self.connections: dict[str, set[str]] = {
+            plug: set() for plug in (*snap.SYSTEM_PLUGS, *snap.MICROOVN_PLUGS)
+        }
+
+    def list_connections(self, cmd):
+        lines = ["Interface  Plug  Slot  Notes"]
+        for plug, slots in sorted(self.connections.items()):
+            for slot in sorted(slots) or ["-"]:
+                lines.append(f"{plug}  lxd-dpu-agent:{plug}  {slot}  -")
+        return subprocess.CompletedProcess(cmd, 0, "\n".join(lines) + "\n", "")
+
+    def connect(self, cmd):
+        plug = cmd[2].split(":", 1)[1]
+        self.connections[plug].add(cmd[3] if len(cmd) > 3 else f":{plug}")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+
 @pytest.fixture
-def snap_commands(config_file, state_file):
+def snaps():
+    """The DPU starts out without MicroOVN, and with none of the agent's plugs connected."""
+    return FakeSnaps()
+
+
+@pytest.fixture
+def snap_commands(config_file, state_file, snaps):
     """Record snap commands instead of running them; the snap starts out absent.
 
     ``init --preseed`` saves its preseed as the agent's configuration, and a join
@@ -53,6 +82,12 @@ def snap_commands(config_file, state_file):
 
     def run(cmd, **kwargs):
         calls.append(cmd)
+        if cmd == ["snap", "list", "microovn"]:
+            return subprocess.CompletedProcess(cmd, 0 if snaps.microovn else 1, "", "")
+        if cmd[:2] == ["snap", "connections"]:
+            return snaps.list_connections(cmd)
+        if cmd[:2] == ["snap", "connect"]:
+            return snaps.connect(cmd)
         if cmd[:2] == ["snap", "list"]:
             if not listed:
                 return subprocess.CompletedProcess(cmd, 1, "", "error: no matching snaps")

@@ -405,3 +405,77 @@ def test_an_unchanged_address_keeps_the_pairing(snap_commands, placeholder, stat
     ctx.run(ctx.on.relation_changed(rel), state)
 
     assert ["snap", "stop", "--disable", "lxd-dpu-agent"] not in calls
+
+
+def _connects(calls):
+    return [c for c in calls if c[:2] == ["snap", "connect"]]
+
+
+def test_the_agent_system_plugs_are_connected(snap_commands, placeholder, snaps):
+    calls, _ = snap_commands
+
+    _install(resources={placeholder})
+
+    assert _connects(calls) == [
+        ["snap", "connect", "lxd-dpu-agent:network-control"],
+        ["snap", "connect", "lxd-dpu-agent:system-observe"],
+    ]
+
+
+def test_the_content_plugs_are_connected_to_microovn(snap_commands, placeholder, snaps):
+    calls, _ = snap_commands
+    snaps.microovn = True
+
+    _install(resources={placeholder})
+
+    assert _connects(calls)[2:] == [
+        ["snap", "connect", "lxd-dpu-agent:ovn-chassis", "microovn:ovn-chassis"],
+        ["snap", "connect", "lxd-dpu-agent:ovn-certificates", "microovn:ovn-certificates"],
+        ["snap", "connect", "lxd-dpu-agent:ovn-env", "microovn:ovn-env"],
+    ]
+
+
+def test_connected_plugs_are_left_alone(snap_commands, placeholder, snaps):
+    calls, _ = snap_commands
+    snaps.microovn = True
+    for plug in snaps.connections:
+        snaps.connections[plug] = {f"microovn:{plug}" if plug.startswith("ovn-") else ":x"}
+
+    with patch.object(agent, "active", return_value=True):
+        _install(resources={placeholder})
+
+    assert _connects(calls) == []
+    assert ["snap", "restart", "lxd-dpu-agent"] not in calls
+
+
+def test_a_running_agent_restarts_after_a_new_connection(snap_commands, placeholder, snaps):
+    calls, _ = snap_commands
+
+    with patch.object(agent, "active", return_value=True):
+        _install(resources={placeholder})
+
+    assert calls.index(["snap", "restart", "lxd-dpu-agent"]) > calls.index(
+        ["snap", "connect", "lxd-dpu-agent:system-observe"]
+    )
+
+
+def test_a_stopped_agent_is_not_restarted(snap_commands, placeholder, snaps):
+    calls, _ = snap_commands
+
+    _install(resources={placeholder})
+
+    assert ["snap", "restart", "lxd-dpu-agent"] not in calls
+
+
+def test_a_failed_connection_is_reported_without_stopping_pairing(
+    snap_commands, placeholder, state_file
+):
+    rel, state = _paired_state(state_file, _token_secret(), resources={placeholder})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    with patch.object(snap, "connect_plugs", side_effect=snap.SnapError("boom")):
+        out = ctx.run(ctx.on.relation_changed(rel), state)
+
+    assert out.unit_status == testing.BlockedStatus(
+        "paired with node-1; cannot connect the agent's interfaces; see juju debug-log"
+    )
