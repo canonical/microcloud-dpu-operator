@@ -405,3 +405,49 @@ def test_an_unchanged_address_keeps_the_pairing(snap_commands, placeholder, stat
     ctx.run(ctx.on.relation_changed(rel), state)
 
     assert ["snap", "stop", "--disable", "lxd-dpu-agent"] not in calls
+
+
+CONNECT_ENV = ["snap", "connect", "lxd-dpu-agent:ovn-env", "microovn:ovn-env"]
+
+
+def test_the_agent_is_not_connected_without_microovn(snap_commands, placeholder):
+    calls, _ = snap_commands
+
+    _install(resources={placeholder})
+
+    assert not any(c[:2] == ["snap", "connect"] for c in calls)
+
+
+def test_the_agent_is_connected_to_microovn(snap_commands, placeholder, microovn_listed):
+    calls, _ = snap_commands
+    microovn_listed.update(rev="1234", tracking="latest/edge")
+
+    _install(resources={placeholder})
+
+    assert CONNECT_ENV in calls
+    assert ["snap", "restart", "lxd-dpu-agent"] not in calls
+
+
+def test_a_running_agent_restarts_once_after_new_connections(
+    snap_commands, placeholder, microovn_listed
+):
+    calls, _ = snap_commands
+    microovn_listed.update(rev="1234", tracking="latest/edge")
+
+    with patch.object(agent, "active", return_value=True):
+        _install(resources={placeholder})
+        _install(resources={placeholder})
+
+    assert calls.count(["snap", "restart", "lxd-dpu-agent"]) == 1
+    assert calls.count(CONNECT_ENV) == 1
+
+
+def test_a_failed_connection_blocks(snap_commands, placeholder, microovn_listed):
+    microovn_listed.update(rev="1234", tracking="latest/edge")
+
+    with patch.object(snap, "connect", side_effect=snap.SnapError("boom")):
+        state = _install(resources={placeholder})
+
+    assert state.unit_status == testing.BlockedStatus(
+        "cannot connect lxd-dpu-agent to microovn; see juju debug-log"
+    )

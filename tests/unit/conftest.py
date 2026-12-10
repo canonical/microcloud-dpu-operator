@@ -42,8 +42,20 @@ def state_file(tmp_path):
 
 
 @pytest.fixture
-def snap_commands(config_file, state_file):
-    """Record snap commands instead of running them; the snap starts out absent.
+def microovn_listed():
+    """The microovn snap's revision and tracking channel; it starts out absent."""
+    return {}
+
+
+@pytest.fixture
+def agent_plugs():
+    """The agent's connected plugs, which ``snap connect`` adds to."""
+    return set()
+
+
+@pytest.fixture
+def snap_commands(config_file, state_file, microovn_listed, agent_plugs):
+    """Record snap commands instead of running them; the snaps start out absent.
 
     ``init --preseed`` saves its preseed as the agent's configuration, and a join
     succeeds and writes the agent's association.
@@ -54,14 +66,23 @@ def snap_commands(config_file, state_file):
     def run(cmd, **kwargs):
         calls.append(cmd)
         if cmd[:2] == ["snap", "list"]:
-            if not listed:
+            name = cmd[-1]
+            snap = microovn_listed if name == "microovn" else listed
+            if not snap:
                 return subprocess.CompletedProcess(cmd, 1, "", "error: no matching snaps")
-            line = (
-                f"lxd-dpu-agent  git-abc1234  {listed['rev']}  {listed['tracking']}  canonical  -"
-            )
+            line = f"{name}  git-abc1234  {snap['rev']}  {snap['tracking']}  canonical  -"
             return subprocess.CompletedProcess(
                 cmd, 0, f"Name Version Rev Tracking Publisher Notes\n{line}\n", ""
             )
+        if cmd[:3] == ["snap", "connections", "lxd-dpu-agent"]:
+            lines = ["Interface Plug Slot Notes"]
+            for plug in ("ovn-certificates", "ovn-chassis", "ovn-env"):
+                slot = f"microovn:{plug}" if plug in agent_plugs else "-"
+                lines.append(f"content lxd-dpu-agent:{plug} {slot} -")
+            lines.append("network lxd-dpu-agent:network :network -")
+            return subprocess.CompletedProcess(cmd, 0, "\n".join(lines) + "\n", "")
+        if cmd[:2] == ["snap", "connect"]:
+            agent_plugs.add(cmd[2].split(":", 1)[1])
         if cmd[:5] == ["snap", "run", "lxd-dpu-agent", "init", "--preseed"]:
             config_file.write_text(kwargs["input"])
         if cmd[:4] == ["snap", "run", "lxd-dpu-agent", "join"]:

@@ -82,3 +82,17 @@ def test_configure_passes_a_preseed_on_stdin():
     assert yaml.safe_load(run.call_args.kwargs["input"]) == {
         "config": {"core.https_address": "10.0.0.5:8443"}
     }
+
+
+def test_hold_takes_a_snap_name(snap_commands):
+    calls, _ = snap_commands
+
+    snap.hold("microovn")
+
+    assert calls[-1] == ["snap", "refresh", "--hold", "microovn"]
+
+
+def test_connected_plugs_skips_unconnected_plugs(snap_commands, agent_plugs):
+    agent_plugs.add("ovn-env")
+
+    assert snap.connected_plugs() == {"ovn-env", "network"}

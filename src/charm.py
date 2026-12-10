@@ -12,6 +12,7 @@ import ops
 
 import agent
 import firewall
+import microovn
 import network
 import relation
 import snap
@@ -64,6 +65,26 @@ class MicroCloudDPUCharm(ops.CharmBase):
 
         snap.hold()
 
+    def _connect_microovn(self) -> bool:
+        """Connect the agent to MicroOVN when it is installed; return False and block on failure.
+
+        A running agent restarts once, so it reads what the new connections provide.
+        """
+        if microovn.installed() is None:
+            return True
+
+        try:
+            if microovn.connect_agent() and agent.active():
+                agent.restart()
+        except (snap.SnapError, agent.AgentError) as exc:
+            logger.error("Cannot connect the agent to MicroOVN: %s", exc)
+            self.unit.status = ops.BlockedStatus(
+                f"cannot connect {snap.SNAP_NAME} to {microovn.SNAP_NAME}; see juju debug-log"
+            )
+            return False
+
+        return True
+
     def _on_host_departed(self, event: ops.RelationDepartedEvent) -> None:
         """Unpair when the owning MicroCloud unit leaves: LXD drops its constituents with it."""
         departing = event.departing_unit
@@ -105,6 +126,9 @@ class MicroCloudDPUCharm(ops.CharmBase):
             self.unit.status = ops.BlockedStatus(
                 f"cannot install {snap.SNAP_NAME}; see juju debug-log"
             )
+            return
+
+        if not self._connect_microovn():
             return
 
         address = network.internal_address(self.model)

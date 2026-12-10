@@ -37,10 +37,10 @@ def _run(cmd: list[str], stdin: str | None = None) -> str:
     return result.stdout.strip()
 
 
-def installed() -> tuple[str, str] | None:
+def installed(name: str = SNAP_NAME) -> tuple[str, str] | None:
     """Return the installed snap's (revision, tracking channel), or None if absent."""
     result = subprocess.run(
-        ["snap", "list", "--unicode=never", SNAP_NAME],
+        ["snap", "list", "--unicode=never", name],
         capture_output=True,
         text=True,
         check=False,
@@ -100,9 +100,28 @@ def configure(address: str) -> None:
     _run(["snap", "run", SNAP_NAME, "init", "--preseed"], stdin=preseed)
 
 
-def hold() -> None:
-    """Hold automatic refreshes, so the agent only changes when the charm says so."""
+def hold(name: str = SNAP_NAME) -> None:
+    """Hold automatic refreshes, so the snap only changes when the charm says so."""
     try:
-        _run(["snap", "refresh", "--hold", SNAP_NAME])
+        _run(["snap", "refresh", "--hold", name])
     except SnapError as exc:
-        logger.warning("Cannot hold refreshes for %s: %s", SNAP_NAME, exc)
+        logger.warning("Cannot hold refreshes for %s: %s", name, exc)
+
+
+def connected_plugs(name: str = SNAP_NAME) -> set[str]:
+    """Return the names of the snap's plugs that are connected to a slot."""
+    output = _run(["snap", "connections", name])
+
+    # Interface  Plug  Slot  Notes; an unconnected plug has "-" as its slot.
+    plugs = set()
+    for line in output.splitlines()[1:]:
+        fields = line.split()
+        if len(fields) >= 3 and fields[1].startswith(f"{name}:") and fields[2] != "-":
+            plugs.add(fields[1].split(":", 1)[1])
+    return plugs
+
+
+def connect(plug: str, slot: str) -> None:
+    """Connect ``plug`` (``snap:plug``) to ``slot`` (``snap:slot``)."""
+    logger.info("Connecting %s to %s", plug, slot)
+    _run(["snap", "connect", plug, slot])
