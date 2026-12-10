@@ -96,3 +96,22 @@ def test_connected_plugs_skips_unconnected_plugs(snap_commands, agent_plugs):
     agent_plugs.add("ovn-env")
 
     assert snap.connected_plugs() == {"ovn-env", "network"}
+
+
+def test_hold_leaves_a_held_snap_alone(snap_commands, microovn_listed):
+    calls, _ = snap_commands
+    microovn_listed.update(rev="1234", tracking="latest/edge", notes="held")
+
+    snap.hold("microovn")
+
+    assert ["snap", "refresh", "--hold", "microovn"] not in calls
+
+
+def test_held_reads_the_notes(snap_commands, microovn_listed):
+    assert snap.held("microovn") is False
+
+    microovn_listed.update(rev="1234", tracking="latest/edge", notes="-")
+    assert snap.held("microovn") is False
+
+    microovn_listed.update(notes="classic,held")
+    assert snap.held("microovn") is True

@@ -70,7 +70,8 @@ def snap_commands(config_file, state_file, microovn_listed, agent_plugs):
             snap = microovn_listed if name == "microovn" else listed
             if not snap:
                 return subprocess.CompletedProcess(cmd, 1, "", "error: no matching snaps")
-            line = f"{name}  git-abc1234  {snap['rev']}  {snap['tracking']}  canonical  -"
+            notes = snap.get("notes", "-")
+            line = f"{name}  git-abc1234  {snap['rev']}  {snap['tracking']}  canonical  {notes}"
             return subprocess.CompletedProcess(
                 cmd, 0, f"Name Version Rev Tracking Publisher Notes\n{line}\n", ""
             )
