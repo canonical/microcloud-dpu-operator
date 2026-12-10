@@ -86,7 +86,13 @@ def snaps():
 
 
 @pytest.fixture
-def snap_commands(config_file, state_file, snaps):
+def microovn_listed():
+    """The microovn snap's rev and tracking channel; empty means not installed."""
+    return {}
+
+
+@pytest.fixture
+def snap_commands(config_file, state_file, snaps, microovn_listed):
     """Record snap commands instead of running them; the snap starts out absent.
 
     ``init --preseed`` saves its preseed as the agent's configuration, and a join
@@ -99,19 +105,34 @@ def snap_commands(config_file, state_file, snaps):
     def run(cmd, **kwargs):
         calls.append(cmd)
         if cmd == ["snap", "list", "microovn"]:
-            return subprocess.CompletedProcess(cmd, 0 if snaps.microovn else 1, "", "")
+            return subprocess.CompletedProcess(
+                cmd, 0 if (snaps.microovn or microovn_listed) else 1, "", ""
+            )
         if cmd[:2] == ["snap", "connections"]:
             return snaps.list_connections(cmd)
         if cmd[:2] == ["snap", "connect"]:
             return snaps.connect(cmd)
+        if cmd[:3] == ["snap", "install", "microovn"]:
+            microovn_listed.update(rev="1234", tracking=cmd[-1])
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if cmd[:2] == ["snap", "refresh"] and "microovn" in cmd and "--channel" in cmd:
+            microovn_listed.update(rev="1235", tracking=cmd[-1])
+            return subprocess.CompletedProcess(cmd, 0, "", "")
         if cmd[:2] in (["snap", "install"], ["snap", "refresh"]) and "--hold" not in cmd:
             return snaps.install(cmd)
         if cmd[:2] == ["snap", "list"]:
-            if not listed:
+            target = cmd[-1]
+            info = (
+                microovn_listed
+                or ({"rev": "1234", "tracking": "latest/edge"} if snaps.microovn else {})
+                if target == "microovn"
+                else listed
+            )
+            if not info:
                 return subprocess.CompletedProcess(cmd, 1, "", "error: no matching snaps")
             line = (
-                f"lxd-dpu-agent  git-abc1234  {listed['rev']}  {listed['tracking']}  canonical"
-                f"  {listed.get('notes', '-')}"
+                f"{target}  git-abc1234  {info['rev']}  {info['tracking']}  canonical"
+                f"  {info.get('notes', '-')}"
             )
             return subprocess.CompletedProcess(
                 cmd, 0, f"Name Version Rev Tracking Publisher Notes\n{line}\n", ""

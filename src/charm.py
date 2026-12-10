@@ -12,7 +12,9 @@ import ops
 
 import agent
 import firewall
+import microovn
 import network
+import ovn_peers
 import relation
 import snap
 
@@ -29,6 +31,7 @@ class MicroCloudDPUCharm(ops.CharmBase):
 
     def __init__(self, framework: ops.Framework) -> None:
         super().__init__(framework)
+        self._queued = ""
         # restart_pending: the charm connected a plug the running agent has not restarted for.
         self._stored.set_default(
             resource_digest="", owner="", paired_address="", restart_pending=False
@@ -46,6 +49,11 @@ class MicroCloudDPUCharm(ops.CharmBase):
         framework.observe(self.on[relation.RELATION].relation_departed, self._on_host_departed)
         framework.observe(self.on[relation.RELATION].relation_broken, self._reconcile)
         framework.observe(self.on.secret_changed, self._reconcile)
+        framework.observe(self.on.leader_elected, self._reconcile)
+        framework.observe(self.on[ovn_peers.RELATION].relation_created, self._reconcile)
+        framework.observe(self.on[ovn_peers.RELATION].relation_joined, self._reconcile)
+        framework.observe(self.on[ovn_peers.RELATION].relation_changed, self._reconcile)
+        framework.observe(self.on[ovn_peers.RELATION].relation_departed, self._reconcile)
         framework.observe(self.on.refresh_pairing_action, self._on_refresh_pairing)
 
     def _snap_resource(self) -> Path | None:
@@ -72,6 +80,51 @@ class MicroCloudDPUCharm(ops.CharmBase):
             self._stored.resource_digest = ""
 
         snap.hold()
+
+    def _microovn(self) -> bool:
+        """Install microovn, and refresh it on this unit's turn; return False and block on failure.
+
+        Installing is immediate, as there is nothing to disrupt. A refresh restarts
+        MicroOVN's switch and BIRD, so the leader lets one unit at a time refresh.
+        """
+        self._queued = ""
+        channel = str(self.config.get("microovn-channel") or "")
+        rel = self.model.get_relation(ovn_peers.RELATION)
+        try:
+            if channel and microovn.installed() is None:
+                microovn.install_channel(channel)
+        except snap.SnapError as exc:
+            logger.error("Cannot install MicroOVN: %s", exc)
+            self.unit.status = ops.BlockedStatus(
+                f"cannot install {microovn.SNAP_NAME}; see juju debug-log"
+            )
+            return False
+
+        current = ovn_peers.channel_of(microovn.installed())
+        if channel and current not in ("", channel):
+            if rel is not None and ovn_peers.turn(rel, self.app) == self.unit.name:
+                self.unit.status = ops.MaintenanceStatus("refreshing MicroOVN")
+                try:
+                    microovn.install_channel(channel)
+                except snap.SnapError as exc:
+                    logger.error("Cannot refresh MicroOVN: %s", exc)
+                    self.unit.status = ops.BlockedStatus(
+                        f"cannot refresh {microovn.SNAP_NAME}; see juju debug-log"
+                    )
+                    return False
+                current = ovn_peers.channel_of(microovn.installed())
+            else:
+                self._queued = f"MicroOVN refresh to {channel} queued"
+
+        if channel and current:
+            microovn.hold()
+
+        if rel is not None:
+            ovn_peers.publish_channel(rel, self.unit, current)
+            if self.unit.is_leader():
+                ovn_peers.lead(rel, self.app, self.unit, channel)
+
+        return True
 
     def _on_host_departed(self, event: ops.RelationDepartedEvent) -> None:
         """Unpair when the owning MicroCloud unit leaves: LXD drops its constituents with it."""
@@ -117,7 +170,10 @@ class MicroCloudDPUCharm(ops.CharmBase):
             )
             return
 
-        self._connect_plugs(snap.microovn_installed())
+        if not self._microovn():
+            return
+
+        self._connect_plugs(microovn.installed() is not None)
         self._note_snap()
 
         address = network.internal_address(self.model)
@@ -143,6 +199,10 @@ class MicroCloudDPUCharm(ops.CharmBase):
             return
 
         self._pair(listen, port)
+
+        # Appended rather than set, so the pairing status stays visible.
+        if self._queued and isinstance(self.unit.status, ops.ActiveStatus):
+            self.unit.status = ops.ActiveStatus(f"{self.unit.status.message}; {self._queued}")
 
     def _connect_plugs(self, microovn: bool) -> None:
         """Keep the agent's plugs connected, and restart a running agent that gained one.

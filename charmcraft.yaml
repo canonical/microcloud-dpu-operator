@@ -46,6 +46,11 @@ requires:
     interface: lxd_dpu
     limit: 1
 
+peers:
+  # The other DPU units of this application. They take turns refreshing microovn.
+  ovn:
+    interface: microcloud_dpu_ovn
+
 actions:
   refresh-pairing:
     description: >
@@ -87,6 +92,14 @@ config:
       default: 8443
       description: >
         TCP port the agent serves on, at the "microcloud-internal" binding's address.
+
+    microovn-channel:
+      type: string
+      default: ""
+      description: >
+        Snap channel to install the microovn snap from. Changing it refreshes
+        the units one at a time. Empty uses the installed microovn snap as it
+        is and never refreshes it.
 
     host-pattern:
       type: string

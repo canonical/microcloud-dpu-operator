@@ -59,10 +59,10 @@ def microovn_installed() -> bool:
     return result.returncode == 0
 
 
-def _listed() -> list[str] | None:
+def _listed(name: str = SNAP_NAME) -> list[str] | None:
     """Return what snapd lists for the installed snap, or None if it is absent."""
     result = subprocess.run(
-        ["snap", "list", "--unicode=never", SNAP_NAME],
+        ["snap", "list", "--unicode=never", name],
         capture_output=True,
         text=True,
         check=False,
@@ -74,9 +74,9 @@ def _listed() -> list[str] | None:
     return result.stdout.splitlines()[1].split()
 
 
-def installed() -> tuple[str, str] | None:
+def installed(name: str = SNAP_NAME) -> tuple[str, str] | None:
     """Return the installed snap's (revision, tracking channel), or None if absent."""
-    fields = _listed()
+    fields = _listed(name)
     return None if fields is None else (fields[2], fields[3])
 
 
@@ -107,26 +107,26 @@ def install_file(path: Path, devmode: bool = False) -> None:
     _run(["snap", "install", "--dangerous", str(path), *_mode(devmode)])
 
 
-def install_channel(channel: str, devmode: bool = False) -> None:
+def install_channel(channel: str, devmode: bool = False, name: str = SNAP_NAME) -> None:
     """Install the snap from a store channel, or move the installed snap to it.
 
     A locally installed revision (``x<n>``) needs ``--amend`` to go back to the store.
     ``devmode`` is as for install_file.
     """
-    current = installed()
+    current = installed(name)
     if current is None:
-        logger.info("Installing %s from %s", SNAP_NAME, channel)
-        _run(["snap", "install", SNAP_NAME, "--channel", channel, *_mode(devmode)])
+        logger.info("Installing %s from %s", name, channel)
+        _run(["snap", "install", name, "--channel", channel, *_mode(devmode)])
         return
 
     revision, tracking = current
     if revision.startswith("x"):
-        logger.info("Replacing the local %s revision with %s", SNAP_NAME, channel)
-        cmd = ["snap", "refresh", "--amend", SNAP_NAME, "--channel", channel]
+        logger.info("Replacing the local %s revision with %s", name, channel)
+        cmd = ["snap", "refresh", "--amend", name, "--channel", channel]
         _run([*cmd, *_mode(devmode)])
     elif tracking != channel:
-        logger.info("Moving %s from %s to %s", SNAP_NAME, tracking, channel)
-        _run(["snap", "refresh", SNAP_NAME, "--channel", channel, *_mode(devmode)])
+        logger.info("Moving %s from %s to %s", name, tracking, channel)
+        _run(["snap", "refresh", name, "--channel", channel, *_mode(devmode)])
 
 
 def listen_address() -> str:
@@ -202,9 +202,9 @@ def connect(plug: str, slot: str | None) -> None:
     _run(["snap", "connect", f"{SNAP_NAME}:{plug}", *([slot] if slot else [])])
 
 
-def hold() -> None:
-    """Hold automatic refreshes, so the agent only changes when the charm says so."""
+def hold(name: str = SNAP_NAME) -> None:
+    """Hold automatic refreshes, so the snap only changes when the charm says so."""
     try:
-        _run(["snap", "refresh", "--hold", SNAP_NAME])
+        _run(["snap", "refresh", "--hold", name])
     except SnapError as exc:
-        logger.warning("Cannot hold refreshes for %s: %s", SNAP_NAME, exc)
+        logger.warning("Cannot hold refreshes for %s: %s", name, exc)
