@@ -46,6 +46,11 @@ def _run(cmd: list[str], stdin: str | None = None) -> str:
     return result.stdout.strip()
 
 
+def _mode(devmode: bool) -> list[str]:
+    """Return the flag that has snapd install or refresh a snap in devmode, if asked for."""
+    return ["--devmode"] if devmode else []
+
+
 def microovn_installed() -> bool:
     """Return whether the MicroOVN snap is installed on the DPU."""
     result = subprocess.run(
@@ -75,30 +80,36 @@ def file_digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def install_file(path: Path) -> None:
-    """Install a local snap file, replacing any installed revision."""
+def install_file(path: Path, devmode: bool = False) -> None:
+    """Install a local snap file, replacing any installed revision.
+
+    With ``devmode`` snapd is told ``--devmode``. It then runs the snap outside its
+    confinement, and it installs a revision whose confinement is devmode no other way.
+    """
     logger.info("Installing %s from %s", SNAP_NAME, path)
-    _run(["snap", "install", "--dangerous", str(path)])
+    _run(["snap", "install", "--dangerous", str(path), *_mode(devmode)])
 
 
-def install_channel(channel: str) -> None:
+def install_channel(channel: str, devmode: bool = False) -> None:
     """Install the snap from a store channel, or move the installed snap to it.
 
     A locally installed revision (``x<n>``) needs ``--amend`` to go back to the store.
+    ``devmode`` is as for install_file.
     """
     current = installed()
     if current is None:
         logger.info("Installing %s from %s", SNAP_NAME, channel)
-        _run(["snap", "install", SNAP_NAME, "--channel", channel])
+        _run(["snap", "install", SNAP_NAME, "--channel", channel, *_mode(devmode)])
         return
 
     revision, tracking = current
     if revision.startswith("x"):
         logger.info("Replacing the local %s revision with %s", SNAP_NAME, channel)
-        _run(["snap", "refresh", "--amend", SNAP_NAME, "--channel", channel])
+        cmd = ["snap", "refresh", "--amend", SNAP_NAME, "--channel", channel]
+        _run([*cmd, *_mode(devmode)])
     elif tracking != channel:
         logger.info("Moving %s from %s to %s", SNAP_NAME, tracking, channel)
-        _run(["snap", "refresh", SNAP_NAME, "--channel", channel])
+        _run(["snap", "refresh", SNAP_NAME, "--channel", channel, *_mode(devmode)])
 
 
 def listen_address() -> str:

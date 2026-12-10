@@ -479,3 +479,71 @@ def test_a_failed_connection_is_reported_without_stopping_pairing(
     assert out.unit_status == testing.BlockedStatus(
         "paired with node-1; cannot connect the agent's interfaces; see juju debug-log"
     )
+
+
+def test_a_devmode_revision_is_installed_and_paired(snap_commands, placeholder, snaps):
+    calls, _ = snap_commands
+    snaps.refusal = 'error: snap "lxd-dpu-agent" requires devmode or confinement override'
+    secret = _token_secret()
+
+    state, _ = _relate(
+        remote=_offered(secret),
+        secrets={secret},
+        resources={placeholder},
+        config={"snap-allow-devmode": True},
+    )
+
+    assert [
+        "snap", "install", "lxd-dpu-agent", "--channel", "latest/edge", "--devmode",
+    ] in calls  # fmt: skip
+    assert state.unit_status.name == "active"
+
+
+def test_a_devmode_revision_is_not_installed_unasked(snap_commands, placeholder, snaps):
+    calls, _ = snap_commands
+    snaps.refusal = 'error: snap "lxd-dpu-agent" requires devmode or confinement override'
+
+    state = _install(resources={placeholder})
+
+    assert state.unit_status == testing.BlockedStatus(
+        "cannot install lxd-dpu-agent; see juju debug-log"
+    )
+    assert not any("--devmode" in c for c in calls)
+
+
+def test_a_snap_file_is_installed_in_devmode_once_asked(snap_commands, snaps, tmp_path):
+    calls, _ = snap_commands
+    snaps.refusal = 'error: snap "lxd-dpu-agent.snap" requires devmode or confinement override'
+    local = tmp_path / "lxd-dpu-agent.snap"
+    local.write_bytes(b"snap")
+    resource = testing.Resource(name="lxd-dpu-agent", path=local)
+
+    blocked = _install(resources={resource})
+    refused = list(calls)
+    ctx = testing.Context(MicroCloudDPUCharm)
+    asked = ctx.run(
+        ctx.on.config_changed(),
+        testing.State(
+            resources={resource},
+            networks={_internal()},
+            config={"snap-allow-devmode": True},
+            stored_states=blocked.stored_states,
+        ),
+    )
+
+    assert blocked.unit_status == testing.BlockedStatus(
+        "cannot install lxd-dpu-agent; see juju debug-log"
+    )
+    assert not any("--devmode" in c for c in refused)
+    assert ["snap", "install", "--dangerous", str(local), "--devmode"] in calls
+    assert asked.unit_status == testing.BlockedStatus("needs host relation")
+
+
+def test_devmode_is_asked_for_whatever_the_revision_declares(snap_commands, placeholder):
+    calls, _ = snap_commands
+
+    _install(resources={placeholder}, config={"snap-allow-devmode": True})
+
+    assert [
+        "snap", "install", "lxd-dpu-agent", "--channel", "latest/edge", "--devmode",
+    ] in calls  # fmt: skip

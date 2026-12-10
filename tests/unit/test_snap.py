@@ -59,6 +59,65 @@ def test_a_failed_command_raises_snap_error():
         snap.install_file(Path("/tmp/x.snap"))
 
 
+def _installs(calls):
+    return [c for c in calls if c[1] in ("install", "refresh")]
+
+
+def test_a_snap_from_the_store_is_installed_in_devmode_when_asked(snap_commands):
+    calls, _ = snap_commands
+
+    snap.install_channel("latest/edge", devmode=True)
+
+    assert _installs(calls) == [
+        ["snap", "install", "lxd-dpu-agent", "--channel", "latest/edge", "--devmode"],
+    ]
+
+
+def test_a_snap_file_is_installed_in_devmode_when_asked(snap_commands):
+    calls, _ = snap_commands
+
+    snap.install_file(Path("/tmp/x.snap"), devmode=True)
+
+    assert _installs(calls) == [["snap", "install", "--dangerous", "/tmp/x.snap", "--devmode"]]
+
+
+@pytest.mark.parametrize(
+    "listed_as, refresh",
+    [
+        ({"rev": "12", "tracking": "latest/beta"}, ["snap", "refresh", "lxd-dpu-agent"]),
+        ({"rev": "x1", "tracking": "-"}, ["snap", "refresh", "--amend", "lxd-dpu-agent"]),
+    ],
+)
+def test_a_move_to_a_channel_refreshes_in_devmode_when_asked(snap_commands, listed_as, refresh):
+    calls, listed = snap_commands
+    listed.update(listed_as)
+
+    snap.install_channel("latest/edge", devmode=True)
+
+    assert _installs(calls) == [[*refresh, "--channel", "latest/edge", "--devmode"]]
+
+
+def test_devmode_is_not_asked_for_by_default(snap_commands):
+    calls, listed = snap_commands
+
+    snap.install_channel("latest/edge")
+    snap.install_file(Path("/tmp/x.snap"))
+    listed.update(rev="x1", tracking="-")
+    snap.install_channel("latest/edge")
+
+    assert not any("--devmode" in c for c in calls)
+
+
+def test_a_devmode_revision_is_not_installed_unasked(snap_commands, snaps):
+    calls, _ = snap_commands
+    snaps.refusal = 'error: snap "lxd-dpu-agent" requires devmode or confinement override'
+
+    with pytest.raises(snap.SnapError, match="requires devmode"):
+        snap.install_channel("latest/edge")
+
+    assert _installs(calls) == [["snap", "install", "lxd-dpu-agent", "--channel", "latest/edge"]]
+
+
 def test_listen_address_reads_the_agent_config(config_file):
     config_file.write_text('config:\n  core.https_address: "[fd2b:5d1a:7c93::15]:8443"\n')
 

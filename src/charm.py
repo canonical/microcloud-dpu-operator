@@ -56,15 +56,16 @@ class MicroCloudDPUCharm(ops.CharmBase):
 
     def _install_snap(self) -> None:
         """Install the agent snap from the resource if one is attached, else from the channel."""
+        devmode = bool(self.config.get("snap-allow-devmode"))
         resource = self._snap_resource()
         if resource is not None:
             digest = snap.file_digest(resource)
             if digest != self._stored.resource_digest or snap.installed() is None:
-                snap.install_file(resource)
+                snap.install_file(resource, devmode)
                 self._stored.resource_digest = digest
         else:
             channel = str(self.config.get("snap-channel") or snap.DEFAULT_CHANNEL)
-            snap.install_channel(channel)
+            snap.install_channel(channel, devmode)
             self._stored.resource_digest = ""
 
         snap.hold()

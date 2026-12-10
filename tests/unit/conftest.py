@@ -50,6 +50,8 @@ class FakeSnaps:
         self.connections: dict[str, set[str]] = {
             plug: set() for plug in (*snap.SYSTEM_PLUGS, *snap.MICROOVN_PLUGS)
         }
+        # What snapd answers to an install or refresh without --devmode, if it refuses one.
+        self.refusal = ""
 
     def list_connections(self, cmd):
         lines = ["Interface  Plug  Slot  Notes"]
@@ -61,6 +63,11 @@ class FakeSnaps:
     def connect(self, cmd):
         plug = cmd[2].split(":", 1)[1]
         self.connections[plug].add(cmd[3] if len(cmd) > 3 else f":{plug}")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def install(self, cmd):
+        if self.refusal and "--devmode" not in cmd:
+            raise subprocess.CalledProcessError(1, cmd, output="", stderr=self.refusal)
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
 
@@ -88,6 +95,8 @@ def snap_commands(config_file, state_file, snaps):
             return snaps.list_connections(cmd)
         if cmd[:2] == ["snap", "connect"]:
             return snaps.connect(cmd)
+        if cmd[:2] in (["snap", "install"], ["snap", "refresh"]) and "--hold" not in cmd:
+            return snaps.install(cmd)
         if cmd[:2] == ["snap", "list"]:
             if not listed:
                 return subprocess.CompletedProcess(cmd, 1, "", "error: no matching snaps")
