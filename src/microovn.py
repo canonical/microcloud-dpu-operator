@@ -20,6 +20,16 @@ def installed() -> tuple[str, str] | None:
     return snap.installed(SNAP_NAME)
 
 
+def install_channel(channel: str) -> None:
+    """Install microovn from ``channel``, or refresh the installed snap to it."""
+    snap.install_channel(channel, SNAP_NAME)
+
+
+def hold() -> None:
+    """Hold automatic refreshes of microovn, so it only changes when the charm says so."""
+    snap.hold(SNAP_NAME)
+
+
 def connect_agent() -> bool:
     """Connect the agent's MicroOVN plugs that are not connected yet; True if any was."""
     connected = snap.connected_plugs()

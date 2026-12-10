@@ -64,24 +64,24 @@ def install_file(path: Path) -> None:
     _run(["snap", "install", "--dangerous", str(path)])
 
 
-def install_channel(channel: str) -> None:
+def install_channel(channel: str, name: str = SNAP_NAME) -> None:
     """Install the snap from a store channel, or move the installed snap to it.
 
     A locally installed revision (``x<n>``) needs ``--amend`` to go back to the store.
     """
-    current = installed()
+    current = installed(name)
     if current is None:
-        logger.info("Installing %s from %s", SNAP_NAME, channel)
-        _run(["snap", "install", SNAP_NAME, "--channel", channel])
+        logger.info("Installing %s from %s", name, channel)
+        _run(["snap", "install", name, "--channel", channel])
         return
 
     revision, tracking = current
     if revision.startswith("x"):
-        logger.info("Replacing the local %s revision with %s", SNAP_NAME, channel)
-        _run(["snap", "refresh", "--amend", SNAP_NAME, "--channel", channel])
+        logger.info("Replacing the local %s revision with %s", name, channel)
+        _run(["snap", "refresh", "--amend", name, "--channel", channel])
     elif tracking != channel:
-        logger.info("Moving %s from %s to %s", SNAP_NAME, tracking, channel)
-        _run(["snap", "refresh", SNAP_NAME, "--channel", channel])
+        logger.info("Moving %s from %s to %s", name, tracking, channel)
+        _run(["snap", "refresh", name, "--channel", channel])
 
 
 def listen_address() -> str:

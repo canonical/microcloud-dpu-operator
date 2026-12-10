@@ -10,6 +10,8 @@ from ops import testing
 
 import agent
 import firewall
+import microovn
+import ovn_peers
 import snap
 from charm import MicroCloudDPUCharm
 
@@ -450,4 +452,183 @@ def test_a_failed_connection_blocks(snap_commands, placeholder, microovn_listed)
 
     assert state.unit_status == testing.BlockedStatus(
         "cannot connect lxd-dpu-agent to microovn; see juju debug-log"
+    )
+
+
+def _peers(local=None, app=None, peers=None):
+    return testing.PeerRelation(
+        "ovn",
+        local_unit_data=local or {},
+        local_app_data=app or {},
+        peers_data=peers or {},
+    )
+
+
+def _reconciled(peer, **kwargs):
+    kwargs.setdefault("networks", {_internal()})
+    ctx = testing.Context(MicroCloudDPUCharm)
+    state = ctx.run(ctx.on.config_changed(), testing.State(relations={peer}, **kwargs))
+    return state, state.get_relation(peer.id)
+
+
+INSTALL_MICROOVN = ["snap", "install", "microovn", "--channel", "latest/edge"]
+HOLD_MICROOVN = ["snap", "refresh", "--hold", "microovn"]
+
+
+def test_an_empty_microovn_channel_installs_nothing(snap_commands, placeholder):
+    calls, _ = snap_commands
+
+    _reconciled(_peers(), resources={placeholder})
+
+    assert not any(c[1] in ("install", "refresh") and "microovn" in c for c in calls)
+
+
+def test_microovn_is_installed_from_its_channel_and_held(snap_commands, placeholder):
+    calls, _ = snap_commands
+
+    _, peer = _reconciled(
+        _peers(), config={"microovn-channel": "latest/edge"}, resources={placeholder}
+    )
+
+    assert INSTALL_MICROOVN in calls
+    assert HOLD_MICROOVN in calls
+    assert peer.local_unit_data["microovn-channel"] == "latest/edge"
+
+
+def test_an_installed_microovn_is_left_alone_with_an_empty_channel(
+    snap_commands, placeholder, microovn_listed
+):
+    calls, _ = snap_commands
+    microovn_listed.update(rev="1234", tracking="latest/edge")
+
+    _, peer = _reconciled(_peers(), resources={placeholder})
+
+    assert not any(c[:2] == ["snap", "refresh"] and "microovn" in c for c in calls)
+    assert peer.local_unit_data["microovn-channel"] == "latest/edge"
+
+
+def test_microovn_refreshes_on_this_units_turn(snap_commands, placeholder, microovn_listed):
+    calls, _ = snap_commands
+    microovn_listed.update(rev="1234", tracking="latest/edge")
+
+    _, peer = _reconciled(
+        _peers(app={"refresh": "microcloud-dpu/0"}),
+        config={"microovn-channel": "26.03/stable"},
+        resources={placeholder},
+    )
+
+    assert ["snap", "refresh", "microovn", "--channel", "26.03/stable"] in calls
+    assert peer.local_unit_data["microovn-channel"] == "26.03/stable"
+
+
+def test_microovn_waits_for_its_turn(snap_commands, placeholder, microovn_listed):
+    calls, _ = snap_commands
+    microovn_listed.update(rev="1234", tracking="latest/edge")
+
+    with patch.object(agent, "paired", return_value=True):
+        state, peer = _reconciled(
+            _peers(app={"refresh": "microcloud-dpu/1"}),
+            config={"microovn-channel": "26.03/stable"},
+            resources={placeholder},
+        )
+
+    assert not any(c[:2] == ["snap", "refresh"] and "--channel" in c for c in calls)
+    assert peer.local_unit_data["microovn-channel"] == "latest/edge"
+
+
+def test_the_queued_refresh_is_appended_to_an_active_status(
+    snap_commands, placeholder, microovn_listed
+):
+    microovn_listed.update(rev="1234", tracking="latest/edge")
+    secret = _token_secret()
+    host = testing.Relation("host", remote_units_data=_offered(secret))
+    peer = _peers(app={"refresh": "microcloud-dpu/1"})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    state = ctx.run(
+        ctx.on.config_changed(),
+        testing.State(
+            relations={host, peer},
+            secrets={secret},
+            networks={_internal()},
+            config={"microovn-channel": "26.03/stable"},
+            resources={placeholder},
+        ),
+    )
+
+    assert state.unit_status == testing.ActiveStatus(
+        "paired with node-1; MicroOVN refresh to 26.03/stable queued"
+    )
+
+
+def test_the_leader_gives_the_turn_to_the_lowest_unit_behind(
+    snap_commands, placeholder, microovn_listed
+):
+    microovn_listed.update(rev="1234", tracking="26.03/stable")
+    peer = _peers(
+        peers={2: {"microovn-channel": "latest/edge"}, 1: {"microovn-channel": "latest/edge"}}
+    )
+
+    _, peer = _reconciled(
+        peer, leader=True, config={"microovn-channel": "26.03/stable"}, resources={placeholder}
+    )
+
+    assert peer.local_app_data["refresh"] == "microcloud-dpu/1"
+
+
+def test_the_leader_clears_the_turn_once_every_unit_is_done(
+    snap_commands, placeholder, microovn_listed
+):
+    microovn_listed.update(rev="1234", tracking="26.03/stable")
+    peer = _peers(
+        app={"refresh": "microcloud-dpu/1"},
+        peers={1: {"microovn-channel": "26.03/stable"}},
+    )
+
+    _, peer = _reconciled(
+        peer, leader=True, config={"microovn-channel": "26.03/stable"}, resources={placeholder}
+    )
+
+    assert "refresh" not in peer.local_app_data
+
+
+def test_the_leader_skips_units_goal_state_dropped(snap_commands, placeholder, microovn_listed):
+    microovn_listed.update(rev="1234", tracking="26.03/stable")
+    peer = _peers(
+        peers={1: {"microovn-channel": "latest/edge"}, 2: {"microovn-channel": "latest/edge"}}
+    )
+
+    with patch.object(
+        ovn_peers, "goal_state_units", return_value={"microcloud-dpu/0", "microcloud-dpu/2"}
+    ):
+        _, peer = _reconciled(
+            peer, leader=True, config={"microovn-channel": "26.03/stable"}, resources={placeholder}
+        )
+
+    assert peer.local_app_data["refresh"] == "microcloud-dpu/2"
+
+
+def test_a_failed_microovn_install_blocks(snap_commands, placeholder):
+    with patch.object(microovn, "install_channel", side_effect=snap.SnapError("boom")):
+        state, _ = _reconciled(
+            _peers(), config={"microovn-channel": "latest/edge"}, resources={placeholder}
+        )
+
+    assert state.unit_status == testing.BlockedStatus(
+        "cannot install microovn; see juju debug-log"
+    )
+
+
+def test_a_failed_microovn_refresh_blocks(snap_commands, placeholder, microovn_listed):
+    microovn_listed.update(rev="1234", tracking="latest/edge")
+
+    with patch.object(microovn, "install_channel", side_effect=snap.SnapError("boom")):
+        state, _ = _reconciled(
+            _peers(app={"refresh": "microcloud-dpu/0"}),
+            config={"microovn-channel": "26.03/stable"},
+            resources={placeholder},
+        )
+
+    assert state.unit_status == testing.BlockedStatus(
+        "cannot refresh microovn; see juju debug-log"
     )

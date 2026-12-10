@@ -46,3 +46,28 @@ def test_connect_agent_does_nothing_when_all_are_connected(snap_commands, agent_
     assert microovn.connect_agent() is False
 
     assert not any(c[:2] == ["snap", "connect"] for c in calls)
+
+
+def test_install_channel_installs_microovn(snap_commands):
+    calls, _ = snap_commands
+
+    microovn.install_channel("latest/edge")
+
+    assert calls[-1] == ["snap", "install", "microovn", "--channel", "latest/edge"]
+
+
+def test_install_channel_refreshes_an_installed_microovn(snap_commands, microovn_listed):
+    calls, _ = snap_commands
+    microovn_listed.update(rev="1234", tracking="latest/edge")
+
+    microovn.install_channel("26.03/stable")
+
+    assert calls[-1] == ["snap", "refresh", "microovn", "--channel", "26.03/stable"]
+
+
+def test_hold_holds_microovn(snap_commands):
+    calls, _ = snap_commands
+
+    microovn.hold()
+
+    assert calls[-1] == ["snap", "refresh", "--hold", "microovn"]

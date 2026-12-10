@@ -81,6 +81,10 @@ def snap_commands(config_file, state_file, microovn_listed, agent_plugs):
                 lines.append(f"content lxd-dpu-agent:{plug} {slot} -")
             lines.append("network lxd-dpu-agent:network :network -")
             return subprocess.CompletedProcess(cmd, 0, "\n".join(lines) + "\n", "")
+        if cmd[:3] == ["snap", "install", "microovn"]:
+            microovn_listed.update(rev="1234", tracking=cmd[-1])
+        if cmd[:2] == ["snap", "refresh"] and "microovn" in cmd and "--channel" in cmd:
+            microovn_listed.update(rev="1235", tracking=cmd[-1])
         if cmd[:2] == ["snap", "connect"]:
             agent_plugs.add(cmd[2].split(":", 1)[1])
         if cmd[:5] == ["snap", "run", "lxd-dpu-agent", "init", "--preseed"]:
