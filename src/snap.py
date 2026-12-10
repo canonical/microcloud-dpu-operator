@@ -202,8 +202,31 @@ def connect(plug: str, slot: str | None) -> None:
     _run(["snap", "connect", f"{SNAP_NAME}:{plug}", *([slot] if slot else [])])
 
 
+def held(name: str = SNAP_NAME) -> bool:
+    """Return whether the snap's automatic refreshes are held."""
+    result = subprocess.run(
+        ["snap", "list", "--unicode=never", name],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    lines = result.stdout.splitlines()
+    if result.returncode != 0 or len(lines) < 2:
+        return False
+
+    # Name  Version  Rev  Tracking  Publisher  Notes; Notes is comma-separated.
+    fields = lines[1].split()
+    return len(fields) >= 6 and "held" in fields[5].split(",")
+
+
 def hold(name: str = SNAP_NAME) -> None:
-    """Hold automatic refreshes, so the snap only changes when the charm says so."""
+    """Hold automatic refreshes, so the snap only changes when the charm says so.
+
+    A held snap is left alone: each hold is a snapd change.
+    """
+    if held(name):
+        return
+
     try:
         _run(["snap", "refresh", "--hold", name])
     except SnapError as exc:
