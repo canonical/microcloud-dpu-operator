@@ -481,6 +481,85 @@ def test_a_failed_connection_is_reported_without_stopping_pairing(
     )
 
 
+def _connected(snaps):
+    """Have snapd itself connect every plug of the agent."""
+    snaps.microovn = True
+    for plug in snaps.connections:
+        snaps.connections[plug] = {f"microovn:{plug}" if plug.startswith("ovn-") else f":{plug}"}
+
+
+def test_an_agent_snap_in_devmode_is_reported_with_the_pairing(
+    snap_commands, placeholder, state_file, snaps
+):
+    _, listed = snap_commands
+    listed.update(rev="12", tracking="latest/edge", notes="devmode,held")
+    _connected(snaps)
+    rel, state = _paired_state(state_file, _token_secret(), resources={placeholder})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    out = ctx.run(ctx.on.relation_changed(rel), state)
+
+    assert out.unit_status == testing.ActiveStatus("paired with node-1; agent snap in devmode")
+
+
+def test_interfaces_the_charm_connects_for_a_store_snap_are_reported(
+    snap_commands, placeholder, state_file
+):
+    _, listed = snap_commands
+    listed.update(rev="12", tracking="latest/edge", notes="held")
+    rel, state = _paired_state(state_file, _token_secret(), resources={placeholder})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    out = ctx.run(ctx.on.relation_changed(rel), state)
+    again = ctx.run(ctx.on.update_status(), out)
+
+    expected = testing.ActiveStatus("paired with node-1; interfaces connected manually")
+    assert out.unit_status == expected
+    assert again.unit_status == expected
+
+
+def test_interfaces_the_store_connects_are_not_reported(
+    snap_commands, placeholder, state_file, snaps
+):
+    _, listed = snap_commands
+    listed.update(rev="12", tracking="latest/edge", notes="held")
+    _connected(snaps)
+    rel, state = _paired_state(state_file, _token_secret(), resources={placeholder})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    out = ctx.run(ctx.on.relation_changed(rel), state)
+
+    assert out.unit_status == testing.ActiveStatus("paired with node-1")
+
+
+def test_interfaces_connected_for_an_attached_snap_are_not_reported(
+    snap_commands, state_file, tmp_path
+):
+    _, listed = snap_commands
+    listed.update(rev="x1", tracking="-")
+    local = tmp_path / "lxd-dpu-agent.snap"
+    local.write_bytes(b"snap")
+    resource = testing.Resource(name="lxd-dpu-agent", path=local)
+    rel, state = _paired_state(state_file, _token_secret(), resources={resource})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    out = ctx.run(ctx.on.relation_changed(rel), state)
+
+    assert out.unit_status == testing.ActiveStatus("paired with node-1")
+
+
+def test_an_unreadable_snap_state_does_not_stop_pairing(snap_commands, placeholder, state_file):
+    _, listed = snap_commands
+    listed.update(rev="12", tracking="latest/edge", notes="devmode")
+    rel, state = _paired_state(state_file, _token_secret(), resources={placeholder})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    with patch.object(snap, "manual_plugs", side_effect=snap.SnapError("boom")):
+        out = ctx.run(ctx.on.relation_changed(rel), state)
+
+    assert out.unit_status == testing.ActiveStatus("paired with node-1; agent snap in devmode")
+
+
 def test_a_devmode_revision_is_installed_and_paired(snap_commands, placeholder, snaps):
     calls, _ = snap_commands
     snaps.refusal = 'error: snap "lxd-dpu-agent" requires devmode or confinement override'

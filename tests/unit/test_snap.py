@@ -118,6 +118,30 @@ def test_a_devmode_revision_is_not_installed_unasked(snap_commands, snaps):
     assert _installs(calls) == [["snap", "install", "lxd-dpu-agent", "--channel", "latest/edge"]]
 
 
+@pytest.mark.parametrize(
+    "notes, expected",
+    [("-", False), ("held", False), ("devmode", True), ("devmode,held", True)],
+)
+def test_devmode_is_read_from_the_snaps_notes(snap_commands, notes, expected):
+    _, listed = snap_commands
+    listed.update(rev="12", tracking="latest/edge", notes=notes)
+
+    assert snap.devmode() is expected
+
+
+def test_an_absent_snap_is_neither_in_devmode_nor_from_the_store(snap_commands):
+    assert not snap.devmode()
+    assert not snap.from_store()
+
+
+@pytest.mark.parametrize("rev, expected", [("12", True), ("x3", False)])
+def test_a_local_revision_is_not_from_the_store(snap_commands, rev, expected):
+    _, listed = snap_commands
+    listed.update(rev=rev, tracking="latest/edge" if expected else "-")
+
+    assert snap.from_store() is expected
+
+
 def test_listen_address_reads_the_agent_config(config_file):
     config_file.write_text('config:\n  core.https_address: "[fd2b:5d1a:7c93::15]:8443"\n')
 
@@ -157,6 +181,20 @@ def test_connections_lists_the_slots_of_each_plug():
             "ovn-env": set(),
             "network-control": {":network-control"},
         }
+
+
+def test_manual_plugs_are_those_snapd_did_not_connect_itself():
+    output = (
+        "Interface             Plug                           Slot                  Notes\n"
+        "content[ovn-chassis]  lxd-dpu-agent:ovn-chassis      microovn:ovn-chassis  manual\n"
+        "content[ovn-env]      lxd-dpu-agent:ovn-env          microovn:ovn-env      -\n"
+        "network               lxd-dpu-agent:network          :network              -\n"
+        "network-control       lxd-dpu-agent:network-control  :network-control      manual\n"
+        "system-observe        lxd-dpu-agent:system-observe   -                     -\n"
+        "network-control       microovn:network-control       :network-control      manual\n"
+    )
+    with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, output, "")):
+        assert snap.manual_plugs() == {"ovn-chassis", "network-control"}
 
 
 def test_a_content_plug_connected_elsewhere_is_connected_to_microovn(snap_commands, snaps):

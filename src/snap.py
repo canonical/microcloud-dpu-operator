@@ -59,8 +59,8 @@ def microovn_installed() -> bool:
     return result.returncode == 0
 
 
-def installed() -> tuple[str, str] | None:
-    """Return the installed snap's (revision, tracking channel), or None if absent."""
+def _listed() -> list[str] | None:
+    """Return what snapd lists for the installed snap, or None if it is absent."""
     result = subprocess.run(
         ["snap", "list", "--unicode=never", SNAP_NAME],
         capture_output=True,
@@ -71,8 +71,25 @@ def installed() -> tuple[str, str] | None:
         return None
 
     # Name  Version  Rev  Tracking  Publisher  Notes
-    fields = result.stdout.splitlines()[1].split()
-    return fields[2], fields[3]
+    return result.stdout.splitlines()[1].split()
+
+
+def installed() -> tuple[str, str] | None:
+    """Return the installed snap's (revision, tracking channel), or None if absent."""
+    fields = _listed()
+    return None if fields is None else (fields[2], fields[3])
+
+
+def from_store() -> bool:
+    """Return whether the installed snap came from the store, not from a local file."""
+    fields = _listed()
+    return fields is not None and not fields[2].startswith("x")
+
+
+def devmode() -> bool:
+    """Return whether the installed snap runs in devmode, outside snapd's confinement."""
+    fields = _listed()
+    return fields is not None and "devmode" in fields[-1].split(",")
 
 
 def file_digest(path: Path) -> str:
@@ -128,20 +145,34 @@ def configure(address: str) -> None:
     _run(["snap", "run", SNAP_NAME, "init", "--preseed"], stdin=preseed)
 
 
-def connections() -> dict[str, set[str]]:
-    """Return each of the agent's plugs and the slots it is connected to."""
+def _plug_rows() -> list[tuple[str, str, str]]:
+    """Return (plug, slot, notes) as snapd lists the agent's plugs, one row a connection."""
     output = _run(["snap", "connections", SNAP_NAME])
-    plugs: dict[str, set[str]] = {}
+    rows = []
     # Interface  Plug  Slot  Notes, with "-" for a plug that is not connected.
     for line in output.splitlines()[1:]:
         fields = line.split()
         if len(fields) < 3 or not fields[1].startswith(f"{SNAP_NAME}:"):
             continue
-        slots = plugs.setdefault(fields[1].split(":", 1)[1], set())
-        if fields[2] != "-":
-            slots.add(fields[2])
+        rows.append((fields[1].split(":", 1)[1], fields[2], fields[3] if len(fields) > 3 else "-"))
+
+    return rows
+
+
+def connections() -> dict[str, set[str]]:
+    """Return each of the agent's plugs and the slots it is connected to."""
+    plugs: dict[str, set[str]] = {}
+    for plug, slot, _ in _plug_rows():
+        slots = plugs.setdefault(plug, set())
+        if slot != "-":
+            slots.add(slot)
 
     return plugs
+
+
+def manual_plugs() -> set[str]:
+    """Return the agent's plugs connected by hand: by ``snap connect``, not by snapd itself."""
+    return {plug for plug, _, notes in _plug_rows() if "manual" in notes.split(",")}
 
 
 def connect_plugs(microovn: bool) -> bool:

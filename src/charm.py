@@ -18,7 +18,7 @@ import snap
 
 logger = logging.getLogger(__name__)
 
-# How a problem found after pairing weighs on the unit's status, least first.
+# How a note added to a paired unit's status weighs on it, least first.
 _SEVERITY = (ops.ActiveStatus, ops.WaitingStatus, ops.BlockedStatus)
 
 
@@ -30,7 +30,7 @@ class MicroCloudDPUCharm(ops.CharmBase):
     def __init__(self, framework: ops.Framework) -> None:
         super().__init__(framework)
         self._stored.set_default(resource_digest="", owner="", paired_address="")
-        # Problems that do not stop pairing, reported with it in the unit's status.
+        # What does not stop pairing and is reported with it in the unit's status.
         self._notes: list[tuple[type[ops.StatusBase], str]] = []
         framework.observe(self.on.install, self._reconcile)
         # nftables tables do not survive a reboot; start puts the filter back.
@@ -115,6 +115,7 @@ class MicroCloudDPUCharm(ops.CharmBase):
             return
 
         self._connect_plugs(snap.microovn_installed())
+        self._note_snap()
 
         address = network.internal_address(self.model)
         if address is None:
@@ -153,6 +154,21 @@ class MicroCloudDPUCharm(ops.CharmBase):
             self._notes.append(
                 (ops.BlockedStatus, "cannot connect the agent's interfaces; see juju debug-log")
             )
+
+    def _note_snap(self) -> None:
+        """Note what is provisional in how the agent snap is installed.
+
+        A snap in devmode runs outside snapd's confinement. A snap from the
+        store has manually connected interfaces when the store did not have
+        snapd connect them, so this charm did.
+        """
+        try:
+            if snap.devmode():
+                self._notes.append((ops.ActiveStatus, "agent snap in devmode"))
+            if snap.from_store() and snap.manual_plugs():
+                self._notes.append((ops.ActiveStatus, "interfaces connected manually"))
+        except snap.SnapError as exc:
+            logger.warning("Cannot read how the agent snap is installed: %s", exc)
 
     def _pair(self, listen: str, port: int) -> None:
         """Publish this DPU to its host, and report how far pairing has got."""

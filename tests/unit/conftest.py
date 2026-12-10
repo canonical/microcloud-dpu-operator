@@ -50,6 +50,8 @@ class FakeSnaps:
         self.connections: dict[str, set[str]] = {
             plug: set() for plug in (*snap.SYSTEM_PLUGS, *snap.MICROOVN_PLUGS)
         }
+        # Plugs connected with ``snap connect``, which snapd notes as manual.
+        self.manual: set[str] = set()
         # What snapd answers to an install or refresh without --devmode, if it refuses one.
         self.refusal = ""
 
@@ -57,12 +59,14 @@ class FakeSnaps:
         lines = ["Interface  Plug  Slot  Notes"]
         for plug, slots in sorted(self.connections.items()):
             for slot in sorted(slots) or ["-"]:
-                lines.append(f"{plug}  lxd-dpu-agent:{plug}  {slot}  -")
+                notes = "manual" if slots and plug in self.manual else "-"
+                lines.append(f"{plug}  lxd-dpu-agent:{plug}  {slot}  {notes}")
         return subprocess.CompletedProcess(cmd, 0, "\n".join(lines) + "\n", "")
 
     def connect(self, cmd):
         plug = cmd[2].split(":", 1)[1]
         self.connections[plug].add(cmd[3] if len(cmd) > 3 else f":{plug}")
+        self.manual.add(plug)
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     def install(self, cmd):
@@ -82,7 +86,8 @@ def snap_commands(config_file, state_file, snaps):
     """Record snap commands instead of running them; the snap starts out absent.
 
     ``init --preseed`` saves its preseed as the agent's configuration, and a join
-    succeeds and writes the agent's association.
+    succeeds and writes the agent's association. A test lists the snap as installed
+    by giving ``listed`` its ``rev`` and ``tracking``, and ``notes`` if it has any.
     """
     calls: list[list[str]] = []
     listed: dict[str, str] = {}
@@ -101,7 +106,8 @@ def snap_commands(config_file, state_file, snaps):
             if not listed:
                 return subprocess.CompletedProcess(cmd, 1, "", "error: no matching snaps")
             line = (
-                f"lxd-dpu-agent  git-abc1234  {listed['rev']}  {listed['tracking']}  canonical  -"
+                f"lxd-dpu-agent  git-abc1234  {listed['rev']}  {listed['tracking']}  canonical"
+                f"  {listed.get('notes', '-')}"
             )
             return subprocess.CompletedProcess(
                 cmd, 0, f"Name Version Rev Tracking Publisher Notes\n{line}\n", ""
