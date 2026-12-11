@@ -56,20 +56,25 @@ class Database:
 
 def prepare_machines(juju: jubilant.Juju, names: tuple[str, ...], base: str) -> dict[str, str]:
     """Allocate and name one Juju-managed VM for each DPU or host."""
-    before = set(juju.status().machines)
-    juju.add_machine(base=base, num_machines=len(names), constraints=VM_CONSTRAINTS)
+    machines = {}
+    for name in names:
+        before = set(juju.status().machines)
+        # Waiting for the guest before allocating the next VM limits concurrent
+        # disk image copies on nested LXD.
+        juju.add_machine(base=base, constraints=VM_CONSTRAINTS)
 
-    def running(status: jubilant.Status) -> bool:
-        new = set(status.machines) - before
-        return len(new) == len(names) and all(
-            status.machines[machine].machine_status.current == "running" for machine in new
-        )
+        def running(status: jubilant.Status) -> bool:
+            new = set(status.machines) - before
+            return (
+                len(new) == 1
+                and status.machines[next(iter(new))].machine_status.current == "running"
+            )
 
-    status = wait_for(juju, running, apps=(), timeout=DEPLOY_TIMEOUT)
-    machines = sorted(set(status.machines) - before, key=int)
-    for name, machine in zip(names, machines, strict=True):
+        status = wait_for(juju, running, apps=(), timeout=DEPLOY_TIMEOUT)
+        (machine,) = status.machines.keys() - before
         rename_machine(juju, machine, name)
-    return dict(zip(names, machines, strict=True))
+        machines[name] = machine
+    return machines
 
 
 def command(juju: jubilant.Juju, unit: str, cmd: str) -> str:
