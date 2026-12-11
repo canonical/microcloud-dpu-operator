@@ -44,7 +44,7 @@ jobs:
       # One platform failing should not hide the state of the others.
       fail-fast: false
       matrix:
-        base: ["26.04"]
+        base: ["24.04", "26.04"]
         arch: ["amd64", "arm64"]
         include:
           - arch: amd64
@@ -129,7 +129,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        base: ["26.04"]
+        base: ["24.04", "26.04"]
     runs-on: ubuntu-26.04
     # Above the step limits added up (30 + 45 + 60 + 10), so a slow run fails
     # in its own step and still uploads its logs.
