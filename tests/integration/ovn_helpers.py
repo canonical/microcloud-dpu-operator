@@ -12,14 +12,18 @@ import shlex
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZipFile, ZipInfo
 
 import jubilant
+import yaml
 
 from tests.integration.helpers import DEPLOY_TIMEOUT, DPU_APP, HOST_APP, rename_machine, wait_for
 
 logger = logging.getLogger(__name__)
 
 HOST_UNIT = f"{HOST_APP}/0"
+ANCHOR_APP = "ovn-test-anchor"
 DATABASES = {"nb": ("OVN_Northbound", 6643), "sb": ("OVN_Southbound", 6644)}
 RUNTIME = "/var/snap/microovn/common/run/ovn"
 VM_CONSTRAINTS = {"virt-type": "virtual-machine", "mem": "2G"}
@@ -75,6 +79,47 @@ def prepare_machines(juju: jubilant.Juju, names: tuple[str, ...], base: str) -> 
         rename_machine(juju, machine, name)
         machines[name] = machine
     return machines
+
+
+def keep_machine(juju: jubilant.Juju, machine: str, base: str) -> None:
+    """Keep the VM managed by Juju after deleting its DPU unit."""
+    if ANCHOR_APP in juju.status().apps:
+        juju.add_unit(ANCHOR_APP, to=machine)
+    else:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / f"{ANCHOR_APP}.charm"
+            dispatch = ZipInfo("dispatch")
+            dispatch.external_attr = 0o100755 << 16
+            with ZipFile(path, "w") as archive:
+                archive.writestr(
+                    "metadata.yaml",
+                    f"name: {ANCHOR_APP}\nsummary: Keep a scenario VM\n"
+                    "description: An inert unit for testing MicroOVN departures.\n",
+                )
+                archive.writestr(
+                    "manifest.yaml",
+                    yaml.safe_dump(
+                        {
+                            "bases": [
+                                {
+                                    "name": "ubuntu",
+                                    "channel": base.removeprefix("ubuntu@"),
+                                    "architectures": ["amd64", "arm64"],
+                                }
+                            ]
+                        }
+                    ),
+                )
+                archive.writestr(dispatch, "#!/bin/sh\nstatus-set active\n")
+            juju.deploy(path, app=ANCHOR_APP, base=base, to=machine)
+
+    def anchored(status: jubilant.Status) -> bool:
+        return ANCHOR_APP in status.apps and any(
+            unit.machine == machine and unit.workload_status.current == "active"
+            for unit in status.apps[ANCHOR_APP].units.values()
+        )
+
+    wait_probe(juju, anchored, (ANCHOR_APP,))
 
 
 def command(juju: jubilant.Juju, unit: str, cmd: str) -> str:

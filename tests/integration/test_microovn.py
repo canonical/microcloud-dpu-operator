@@ -36,6 +36,7 @@ from tests.integration.ovn_helpers import (
     Member,
     command,
     host_probe,
+    keep_machine,
     member_list,
     prepare_machines,
     raft,
@@ -85,6 +86,9 @@ class Cluster:
     def remove(self, name: str, *, machine: bool) -> None:
         unit = self.units(self.juju.status()).get(name)
         if unit is not None:
+            if not machine:
+                # Juju 4 removes the machine along with its last unit.
+                keep_machine(self.juju, self.machines[name], self.base)
             self.juju.remove_unit(unit)
             # Juju can report the departing agent as lost before deleting it.
             wait_probe(
@@ -94,7 +98,13 @@ class Cluster:
             )
         if machine:
             machine_id = self.machines.pop(name)
-            self.juju.cli("remove-machine", "--no-prompt", machine_id)
+            state = self.juju.status().machines.get(machine_id)
+            if state is not None and state.machine_status.life != "dying":
+                try:
+                    self.juju.cli("remove-machine", "--no-prompt", machine_id)
+                except jubilant.CLIError:
+                    if machine_id in self.juju.status().machines:
+                        raise
             wait_probe(self.juju, lambda state: machine_id not in state.machines, (self.app,))
 
     def add(self, name: str) -> None:
