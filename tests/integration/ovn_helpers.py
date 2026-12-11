@@ -98,13 +98,15 @@ def services(juju: jubilant.Juju, unit: str) -> dict[str, set[str]]:
     return {name: set(roles.split(", ")) for name, roles in allocations}
 
 
-def raft(juju: jubilant.Juju, unit: str) -> dict[str, Database]:
-    """Read the Northbound and Southbound Raft state independently."""
+def raft(juju: jubilant.Juju, target: str, *, machine: bool = False) -> dict[str, Database]:
+    """Read both Raft databases, including on machines that have no charm unit."""
     databases = {}
     for short, (name, _) in DATABASES.items():
-        raw = command(
-            juju, unit, f"microovn.ovn-appctl -t {RUNTIME}/ovn{short}_db.ctl cluster/status {name}"
-        )
+        probe = f"microovn.ovn-appctl -t {RUNTIME}/ovn{short}_db.ctl cluster/status {name}"
+        if machine:
+            raw = juju.exec(f"sudo timeout 60 {probe}", machine=target, wait=75).stdout.strip()
+        else:
+            raw = command(juju, target, probe)
         header, _, servers = raw.partition("\nServers:")
         match_cluster = re.search(r"^Cluster ID: (.+)$", header, re.MULTILINE)
         match_server = re.search(r"^Server ID: ([a-f0-9]+)", header, re.MULTILINE)

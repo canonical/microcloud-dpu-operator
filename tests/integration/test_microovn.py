@@ -83,13 +83,15 @@ class Cluster:
         return member_list(self.juju, self.leader(status))
 
     def remove(self, name: str, *, machine: bool) -> None:
-        unit = self.units(self.juju.status())[name]
-        self.juju.remove_unit(unit)
-        wait_probe(
-            self.juju,
-            lambda state: unit not in state.apps[self.app].units,
-            (self.app,),
-        )
+        unit = self.units(self.juju.status()).get(name)
+        if unit is not None:
+            self.juju.remove_unit(unit)
+            # Juju can report the departing agent as lost before deleting it.
+            wait_probe(
+                self.juju,
+                lambda state: unit not in state.apps[self.app].units,
+                (),
+            )
         if machine:
             machine_id = self.machines.pop(name)
             self.juju.cli("remove-machine", "--no-prompt", machine_id)
@@ -300,7 +302,7 @@ def test_dead_central_is_replaced_and_kicked_from_both_databases(related: Cluste
     before_members = cluster.members(state)
     members = {member.name for member in before_members}
     name = "b-dpu-0"
-    before = raft(juju, cluster.units(state)[name])
+    before = raft(juju, cluster.machines[name], machine=True)
 
     def read_endpoints() -> set[str]:
         values = host_probe(juju, "endpoints").split(",")
