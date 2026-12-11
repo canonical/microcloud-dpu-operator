@@ -11,15 +11,27 @@ import ops
 logger = logging.getLogger(__name__)
 
 BINDING = "microcloud-internal"
+OVN_UNDERLAY = "ovn-underlay"
 
 
 def internal_address(model: ops.Model) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     """Return this unit's address on the microcloud-internal binding, or None if Juju has none."""
+    return _binding_address(model, BINDING)
+
+
+def encap_address(model: ops.Model) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Return the VLAN 200 encapsulation address selected by Juju."""
+    return _binding_address(model, OVN_UNDERLAY)
+
+
+def _binding_address(
+    model: ops.Model, name: str
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     try:
-        binding = model.get_binding(BINDING)
+        binding = model.get_binding(name)
         network = binding.network if binding else None
     except ops.ModelError as exc:
-        logger.warning("No network for the %s binding: %s", BINDING, exc)
+        logger.warning("No network for the %s binding: %s", name, exc)
         return None
 
     if network is None or network.bind_address is None:

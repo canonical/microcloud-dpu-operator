@@ -117,18 +117,21 @@ def held(name: str = SNAP_NAME) -> bool:
     return len(fields) >= 6 and "held" in fields[5].split(",")
 
 
-def hold(name: str = SNAP_NAME) -> None:
+def hold(name: str = SNAP_NAME) -> bool:
     """Hold automatic refreshes, so the snap only changes when the charm says so.
 
     A held snap is left alone: each hold is a snapd change.
     """
     if held(name):
-        return
+        return True
 
     try:
         _run(["snap", "refresh", "--hold", name])
     except SnapError as exc:
         logger.warning("Cannot hold refreshes for %s: %s", name, exc)
+        return False
+
+    return True
 
 
 def connected_plugs(name: str = SNAP_NAME) -> set[str]:
@@ -148,3 +151,13 @@ def connect(plug: str, slot: str) -> None:
     """Connect ``plug`` (``snap:plug``) to ``slot`` (``snap:slot``)."""
     logger.info("Connecting %s to %s", plug, slot)
     _run(["snap", "connect", plug, slot])
+
+
+def services(name: str) -> str:
+    """List a snap's services."""
+    return _run(["snap", "services", name])
+
+
+def start(service: str) -> None:
+    """Enable and start a snap service."""
+    _run(["snap", "start", "--enable", service])

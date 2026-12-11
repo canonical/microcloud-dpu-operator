@@ -61,3 +61,42 @@ def test_goal_state_units_is_none_when_it_cannot_be_read():
         assert ovn_peers.goal_state_units() is None
     with patch("subprocess.run", return_value=_goal_state("not json")):
         assert ovn_peers.goal_state_units() is None
+
+
+def test_refresh_turns_put_chassis_only_members_before_central():
+    channels = {
+        "microcloud-dpu/0": "old",
+        "microcloud-dpu/1": "old",
+        "microcloud-dpu/2": "old",
+    }
+    assert ovn_peers.next_turn("", "new", channels, {"microcloud-dpu/0"}) == "microcloud-dpu/1"
+
+
+def test_choose_central_uses_one_member_of_two_and_excludes_unknown_hosts():
+    hosts = {"a-dpu-0": "a", "b-dpu-0": "b", "unknown": ""}
+    assert ovn_peers.choose_central(hosts, {"a-dpu-0"}) == {"a-dpu-0"}
+
+
+def test_choose_central_stages_a_fourth_member_before_rebalancing():
+    hosts = {"a-dpu-0": "a", "a-dpu-1": "a", "b-dpu-0": "b", "c-dpu-0": "c"}
+    current = {"a-dpu-0", "a-dpu-1", "b-dpu-0"}
+    added = ovn_peers.choose_central(hosts, current)
+    assert added == current | {"c-dpu-0"}
+
+    settled = ovn_peers.choose_central(hosts, added)
+    assert len(settled) == 3
+    assert {hosts[member] for member in settled} == {"a", "b", "c"}
+
+
+def test_choose_central_keeps_reachable_orphan_services_untouched():
+    hosts = {"a-dpu-0": "a", "a-dpu-1": "a", "b-dpu-0": "b", "c-dpu-0": "c"}
+    settled = ovn_peers.choose_central(hosts, set(hosts), {"a-dpu-1"})
+    assert settled == {"a-dpu-1", "b-dpu-0", "c-dpu-0"}
+
+
+def test_channel_shorthand_matches_snap_tracking():
+    assert ovn_peers.channel_name("edge") == "latest/edge"
+    assert ovn_peers.channel_name("26.03") == "26.03/stable"
+    assert ovn_peers.channel_name("edge/branch") == "latest/edge/branch"
+    assert ovn_peers.channel_name("26.03/edge") == "26.03/edge"
+    assert ovn_peers.channel_name("") == ""

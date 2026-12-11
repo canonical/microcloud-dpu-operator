@@ -36,11 +36,14 @@ class MicroCloudDPUCharm(ops.CharmBase):
         framework.observe(self.on.config_changed, self._reconcile)
         framework.observe(self.on.upgrade_charm, self._reconcile)
         framework.observe(self.on.update_status, self._reconcile)
+        framework.observe(self.on[relation.RELATION].relation_created, self._reconcile)
         framework.observe(self.on[relation.RELATION].relation_joined, self._reconcile)
         framework.observe(self.on[relation.RELATION].relation_changed, self._reconcile)
         framework.observe(self.on[relation.RELATION].relation_departed, self._on_host_departed)
         framework.observe(self.on[relation.RELATION].relation_broken, self._reconcile)
         framework.observe(self.on.secret_changed, self._reconcile)
+        framework.observe(self.on.secret_expired, self._on_secret_expired)
+        framework.observe(self.on.secret_remove, self._on_secret_remove)
         framework.observe(self.on.leader_elected, self._reconcile)
         framework.observe(self.on[ovn_peers.RELATION].relation_created, self._reconcile)
         framework.observe(self.on[ovn_peers.RELATION].relation_joined, self._reconcile)
@@ -72,15 +75,15 @@ class MicroCloudDPUCharm(ops.CharmBase):
 
         snap.hold()
 
-    def _microovn(self) -> bool:
+    def _microovn(self, rel: ops.Relation | None) -> bool:
         """Install microovn, and refresh it on this unit's turn; return False and block on failure.
 
         Installing is immediate, as there is nothing to disrupt. A refresh restarts
         MicroOVN's switch and BIRD, so the leader lets one unit at a time refresh.
         """
         self._queued = ""
-        channel = str(self.config.get("microovn-channel") or "")
-        rel = self.model.get_relation(ovn_peers.RELATION)
+        channel = ovn_peers.channel_name(str(self.config.get("microovn-channel") or ""))
+        clustering = bool(self.config.get("ovn-cluster"))
         try:
             if channel and microovn.installed() is None:
                 microovn.install_channel(channel)
@@ -107,8 +110,11 @@ class MicroCloudDPUCharm(ops.CharmBase):
             else:
                 self._queued = f"MicroOVN refresh to {channel} queued"
 
-        if channel and current:
-            microovn.hold()
+        if current and (channel or clustering) and not microovn.hold() and clustering:
+            self.unit.status = ops.BlockedStatus(
+                "cannot hold MicroOVN refreshes; see juju debug-log"
+            )
+            return False
 
         if rel is not None:
             ovn_peers.publish_channel(rel, self.unit, current)
@@ -136,6 +142,15 @@ class MicroCloudDPUCharm(ops.CharmBase):
             return False
 
         return True
+
+    def _on_secret_expired(self, event: ops.SecretExpiredEvent) -> None:
+        peer = self.model.get_relation(ovn_peers.RELATION)
+        if peer is not None:
+            ovn_peers.Cluster(self, peer).expired(event.secret)
+        self._reconcile(event)
+
+    def _on_secret_remove(self, event: ops.SecretRemoveEvent) -> None:
+        event.remove_revision()
 
     def _on_host_departed(self, event: ops.RelationDepartedEvent) -> None:
         """Unpair when the owning MicroCloud unit leaves: LXD drops its constituents with it."""
@@ -169,7 +184,7 @@ class MicroCloudDPUCharm(ops.CharmBase):
         self._stored.paired_address = ""
         return True
 
-    def _reconcile(self, _: ops.EventBase) -> None:
+    def _reconcile(self, event: ops.EventBase) -> None:
         """Bring the unit to its desired state; the single entry point for every hook."""
         try:
             self._install_snap()
@@ -180,12 +195,33 @@ class MicroCloudDPUCharm(ops.CharmBase):
             )
             return
 
-        if not self._microovn():
+        peer = (
+            None
+            if isinstance(event, ops.InstallEvent)
+            else self.model.get_relation(ovn_peers.RELATION)
+        )
+        if not self._microovn(peer):
             return
 
         if not self._connect_microovn():
             return
 
+        outcome = ovn_peers.Outcome()
+        if peer is not None:
+            outcome = ovn_peers.Cluster(self, peer).reconcile(microovn.installed() is not None)
+        elif self.config.get("ovn-cluster") and microovn.installed() is None:
+            outcome = ovn_peers.Outcome(
+                ops.BlockedStatus("microovn not installed; set microovn-channel")
+            )
+
+        self._reconcile_pairing()
+        if outcome.status is not None:
+            self.unit.status = outcome.status
+        elif outcome.notes:
+            status = self.unit.status
+            self.unit.status = type(status)("; ".join((status.message, *outcome.notes)))
+
+    def _reconcile_pairing(self) -> None:
         address = network.internal_address(self.model)
         if address is None:
             self.unit.status = ops.WaitingStatus(f"no address on the {network.BINDING} binding")

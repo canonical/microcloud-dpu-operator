@@ -1,7 +1,14 @@
 # Copyright 2026 Canonical Ltd.
 # See LICENSE file for licensing details.
 
+import subprocess
+from unittest.mock import patch
+
+import pytest
+import yaml
+
 import microovn
+import snap
 
 
 def test_installed_lists_the_microovn_snap(snap_commands, microovn_listed):
@@ -71,3 +78,76 @@ def test_hold_holds_microovn(snap_commands):
     microovn.hold()
 
     assert calls[-1] == ["snap", "refresh", "--hold", "microovn"]
+
+
+@pytest.mark.parametrize("token", ["", "opaque-test-token"])
+def test_init_uses_stdin_preseed_with_explicit_roles_and_underlay(token):
+    with patch("microovn.subprocess.run") as run:
+        run.return_value = subprocess.CompletedProcess([], 0, "", "")
+        microovn.init("node-1-dpu-0", "fd00::1", "fd01::1", token=token)
+
+    assert run.call_args.args[0] == ["snap", "run", "microovn", "init"]
+    expected = {
+        "mode": "join" if token else "bootstrap",
+        "name": "node-1-dpu-0",
+        "address": "fd00::1",
+        "custom_encapsulation_ip": "fd01::1",
+        "services": "chassis,switch" if token else "central,chassis,switch",
+    }
+    if token:
+        expected["token"] = token
+    assert yaml.safe_load(run.call_args.kwargs["input"]) == expected
+
+
+def test_init_retries_starting_and_keeps_token_out_of_errors():
+    token = "opaque-test-token"
+    starting = subprocess.CompletedProcess([], 1, "", "Error: Database is still starting")
+    rejected = subprocess.CompletedProcess([], 1, "", f"Error: bad token: {token}")
+    with (
+        patch("microovn.subprocess.run", side_effect=[starting, rejected]) as run,
+        patch("microovn.time.sleep") as sleep,
+        pytest.raises(microovn.MicroOVNError, match="rejected the join preseed") as error,
+    ):
+        microovn.init("node-1-dpu-0", "fd00::1", "fd01::1", token=token)
+
+    assert run.call_count == 2
+    sleep.assert_called_once()
+    assert token not in str(error.value)
+
+
+def test_disabling_central_does_not_override_last_member_protection():
+    with patch("microovn._run") as run:
+        microovn.set_central("a-dpu-0", enabled=False)
+
+    run.assert_called_once_with("disable", "central", "--node", "a-dpu-0")
+
+
+def test_raft_status_uses_servers_section_and_retains_unstable_entries():
+    status = """Address: ssl:[fd00::1]:6643
+Adding server 3333 (33333333-3333-3333-3333-333333333333 at ssl:[fd00::3]:6643) (adding: catchup)
+Servers:
+    1111 (11111111-1111-1111-1111-111111111111 at ssl:[fd00::1]:6643) (self) next_index=10
+    2222 (22222222-2222-2222-2222-222222222222 at ssl:192.0.2.2:6643) (removing)
+"""
+    with patch("microovn._appctl", return_value=status):
+        servers = microovn.raft_servers("nb")
+
+    assert servers == [
+        microovn.RaftServer("11111111-1111-1111-1111-111111111111", "fd00::1", True),
+        microovn.RaftServer("22222222-2222-2222-2222-222222222222", "192.0.2.2", False),
+    ]
+
+
+def test_prepare_daemon_enables_an_active_but_disabled_daemon():
+    with (
+        patch.object(snap, "connected_plugs", return_value={"hardware-observe"}),
+        patch.object(
+            snap,
+            "services",
+            return_value="Service Startup Current\nmicroovn.daemon disabled active",
+        ),
+        patch.object(snap, "start") as start,
+    ):
+        microovn.prepare_daemon()
+
+    start.assert_called_once_with("microovn.daemon")

@@ -37,6 +37,8 @@ extra-bindings:
   # The network of the hosts' cluster addresses. The agent serves on this
   # binding's address only, and LXD on the host reaches it there.
   microcloud-internal:
+  # The DPU Geneve encapsulation address.
+  ovn-underlay:
 
 requires:
   # The MicroCloud unit on the host this DPU sits in. It issues the join token.
@@ -45,7 +47,7 @@ requires:
     limit: 1
 
 peers:
-  # The other DPU units of this application. They take turns refreshing microovn.
+  # The other DPU units of this application. They form and maintain MicroOVN.
   ovn:
     interface: microcloud_dpu_ovn
 
@@ -87,6 +89,11 @@ config:
         Snap channel to install the microovn snap from. Changing it refreshes
         the units one at a time. Empty uses the installed microovn snap as it
         is and never refreshes it.
+
+    ovn-cluster:
+      type: boolean
+      default: false
+      description: Form a MicroOVN cluster across the DPUs.
 
     host-pattern:
       type: string
