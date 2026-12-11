@@ -2,7 +2,9 @@
 # See LICENSE file for licensing details.
 
 import ipaddress
+from unittest.mock import Mock
 
+import ops
 import pytest
 
 import relation
@@ -77,3 +79,62 @@ def test_find_host_skips_units_without_a_member():
     rel = _Relation({_Unit("microcloud/0"): {}, _Unit("microcloud/1"): {"member": "node-2"}})
 
     assert relation.find_host(rel, "node-1") is None
+
+
+@pytest.fixture
+def ovn_publication():
+    app = Mock()
+    rel = Mock(data={app: {}})
+    model = Mock()
+    model.get_relation.return_value = rel
+    charm = Mock(app=app, model=model)
+    credentials = {
+        "ca-cert": "cluster-ca",
+        "client-cert": "member-certificate",
+        "client-key": "member-private-key",
+    }
+    return charm, rel, credentials
+
+
+def test_publish_ovn_grants_an_app_secret_and_keeps_credentials_out_of_databag(ovn_publication):
+    charm, rel, credentials = ovn_publication
+    charm.model.get_secret.side_effect = ops.SecretNotFoundError()
+    secret = charm.app.add_secret.return_value
+    secret.id = "secret:test"
+
+    relation.publish_ovn(charm, "ssl:[fd42::1]:6641", "ssl:[fd42::1]:6642", credentials)
+
+    charm.app.add_secret.assert_called_once_with(credentials, label=relation.OVN_CLIENT_LABEL)
+    secret.grant.assert_called_once_with(rel)
+    assert rel.data[charm.app] == {
+        "ovn-northbound": "ssl:[fd42::1]:6641",
+        "ovn-southbound": "ssl:[fd42::1]:6642",
+        "ovn-client": "secret:test",
+    }
+
+
+def test_publish_ovn_rotates_content_and_updates_endpoints_in_place(ovn_publication):
+    charm, rel, credentials = ovn_publication
+    secret = charm.model.get_secret.return_value
+    secret.id = "secret:test"
+    rel.data[charm.app]["ovn-client"] = secret.id
+    secret.peek_content.return_value = credentials
+    rotated = credentials | {"client-cert": "new-certificate"}
+
+    relation.publish_ovn(charm, "ssl:10.0.0.2:6641", "ssl:10.0.0.2:6642", rotated)
+
+    secret.set_content.assert_called_once_with(rotated)
+    charm.app.add_secret.assert_not_called()
+    secret.grant.assert_not_called()
+    assert rel.data[charm.app]["ovn-client"] == secret.id
+    assert rel.data[charm.app]["ovn-northbound"] == "ssl:10.0.0.2:6641"
+
+
+def test_publish_ovn_waits_for_complete_credentials(ovn_publication):
+    charm, rel, credentials = ovn_publication
+    credentials.pop("client-key")
+
+    relation.publish_ovn(charm, "ssl:10.0.0.2:6641", "ssl:10.0.0.2:6642", credentials)
+
+    charm.model.get_secret.assert_not_called()
+    assert rel.data[charm.app] == {}
