@@ -881,3 +881,187 @@ def test_a_failed_microovn_refresh_blocks(snap_commands, placeholder, microovn_l
     assert state.unit_status == testing.BlockedStatus(
         "cannot refresh microovn; see juju debug-log"
     )
+
+
+def test_microovn_install_failure_does_not_stop_pairing_when_clustering_off(
+    snap_commands, placeholder
+):
+    secret = _token_secret()
+    host = testing.Relation("host", remote_units_data=_offered(secret))
+    peer = _peers()
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    with patch.object(microovn, "install_channel", side_effect=snap.SnapError("boom")):
+        state = ctx.run(
+            ctx.on.config_changed(),
+            testing.State(
+                relations={host, peer},
+                secrets={secret},
+                networks={_internal()},
+                config={"microovn-channel": "latest/edge", "ovn-cluster": False},
+                resources={placeholder},
+            ),
+        )
+
+    assert agent.paired()
+    assert state.get_relation(host.id).local_unit_data["joined"] == "true"
+    assert state.unit_status == testing.BlockedStatus(
+        "cannot install microovn; see juju debug-log"
+    )
+
+
+def test_missing_microovn_content_slot_does_not_stop_pairing_when_clustering_off(
+    snap_commands, placeholder, snaps, state_file
+):
+    snaps.microovn = True
+    snaps.unconnectable = {"ovn-env"}
+    secret = _token_secret()
+    host = testing.Relation("host", remote_units_data=_offered(secret))
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    state = ctx.run(
+        ctx.on.relation_changed(host),
+        testing.State(
+            relations={host, _peers()},
+            secrets={secret},
+            networks={_internal()},
+            config={"ovn-cluster": False},
+            resources={placeholder},
+        ),
+    )
+
+    assert agent.paired()
+    assert state.unit_status == testing.BlockedStatus(
+        "paired with node-1; cannot connect the agent's interfaces; see juju debug-log"
+    )
+
+
+def test_microovn_refresh_holds_turn_until_ready(snap_commands, placeholder, microovn_listed):
+    microovn_listed.update(rev="1234", tracking="latest/edge")
+    peer = _peers(
+        local={
+            "microovn-channel": "latest/edge",
+            "member": "true",
+            "services": "central,chassis,switch",
+        },
+        app={"refresh": "microcloud-dpu/0", "refresh-target": "26.03/stable"},
+    )
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    with patch.object(microovn, "ready", return_value=False):
+        waiting = ctx.run(
+            ctx.on.config_changed(),
+            testing.State(
+                leader=True,
+                relations={peer},
+                networks={_internal()},
+                config={"microovn-channel": "26.03/stable"},
+                resources={placeholder},
+            ),
+        )
+
+    assert waiting.unit_status == testing.MaintenanceStatus(
+        "waiting for refreshed MicroOVN to be ready"
+    )
+    assert waiting.get_relation(peer.id).local_unit_data["microovn-channel"] == "latest/edge"
+    assert waiting.get_relation(peer.id).local_app_data["refresh"] == "microcloud-dpu/0"
+
+    with patch.object(microovn, "ready", return_value=True):
+        done = ctx.run(ctx.on.update_status(), waiting)
+
+    assert done.get_relation(peer.id).local_unit_data["microovn-channel"] == "26.03/stable"
+    assert "refresh" not in done.get_relation(peer.id).local_app_data
+
+
+def test_leader_reports_stuck_refresh_and_skip_action_advances_turn(
+    snap_commands, placeholder, microovn_listed
+):
+    microovn_listed.update(rev="1234", tracking="26.03/stable")
+    secret = _token_secret()
+    host = testing.Relation("host", remote_units_data=_offered(secret))
+    peer = _peers(
+        app={"refresh": "microcloud-dpu/1", "refresh-target": "26.03/stable"},
+        peers={
+            1: {"microovn-channel": "latest/edge", "refresh-error": "snap refresh failed"},
+            2: {"microovn-channel": "latest/edge"},
+        },
+    )
+    ctx = testing.Context(MicroCloudDPUCharm)
+    state = ctx.run(
+        ctx.on.relation_changed(peer),
+        testing.State(
+            leader=True,
+            relations={host, peer},
+            secrets={secret},
+            networks={_internal()},
+            config={"microovn-channel": "26.03/stable"},
+            resources={placeholder},
+        ),
+    )
+
+    assert state.unit_status == testing.BlockedStatus(
+        "paired with node-1; MicroOVN refresh stuck on microcloud-dpu/1; run skip-microovn-refresh"
+    )
+
+    after = ctx.run(ctx.on.action("skip-microovn-refresh"), state)
+    assert ctx.action_results == {"skipped": "microcloud-dpu/1", "next": "microcloud-dpu/2"}
+    assert after.get_relation(peer.id).local_app_data["refresh"] == "microcloud-dpu/2"
+    assert after.unit_status == testing.ActiveStatus("paired with node-1")
+
+
+def test_skip_microovn_refresh_fails_on_non_leader(snap_commands, placeholder):
+    ctx = testing.Context(MicroCloudDPUCharm)
+    with pytest.raises(testing.ActionFailed, match="leader"):
+        ctx.run(
+            ctx.on.action("skip-microovn-refresh"),
+            testing.State(
+                leader=False,
+                relations={_peers()},
+                networks={_internal()},
+                config={"microovn-channel": "26.03/stable"},
+                resources={placeholder},
+            ),
+        )
+
+
+def test_unpaired_leader_still_reports_stuck_refresh(snap_commands, placeholder, microovn_listed):
+    microovn_listed.update(rev="1234", tracking="26.03/stable")
+    peer = _peers(
+        app={"refresh": "microcloud-dpu/1", "refresh-target": "26.03/stable"},
+        peers={1: {"microovn-channel": "latest/edge", "refresh-error": "snap refresh failed"}},
+    )
+    ctx = testing.Context(MicroCloudDPUCharm)
+    state = ctx.run(
+        ctx.on.relation_changed(peer),
+        testing.State(
+            leader=True,
+            relations={peer},
+            networks={_internal()},
+            config={"microovn-channel": "26.03/stable"},
+            resources={placeholder},
+        ),
+    )
+
+    assert state.unit_status == testing.BlockedStatus(
+        "needs host relation; MicroOVN refresh stuck on microcloud-dpu/1; run skip-microovn-refresh"
+    )
+
+
+def test_skip_microovn_refresh_rejects_unknown_unit(snap_commands, placeholder, microovn_listed):
+    microovn_listed.update(rev="1234", tracking="26.03/stable")
+    peer = _peers(
+        app={"refresh": "microcloud-dpu/1", "refresh-target": "26.03/stable"},
+        peers={1: {"microovn-channel": "latest/edge", "refresh-error": "snap refresh failed"}},
+    )
+    ctx = testing.Context(MicroCloudDPUCharm)
+    with pytest.raises(testing.ActionFailed, match="unknown unit microcloud-dpu/99"):
+        ctx.run(
+            ctx.on.action("skip-microovn-refresh", params={"unit": "microcloud-dpu/99"}),
+            testing.State(
+                leader=True,
+                relations={peer},
+                networks={_internal()},
+                config={"microovn-channel": "26.03/stable"},
+                resources={placeholder},
+            ),
+        )

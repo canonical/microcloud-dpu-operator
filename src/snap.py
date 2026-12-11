@@ -51,14 +51,6 @@ def _mode(devmode: bool) -> list[str]:
     return ["--devmode"] if devmode else []
 
 
-def microovn_installed() -> bool:
-    """Return whether the MicroOVN snap is installed on the DPU."""
-    result = subprocess.run(
-        ["snap", "list", MICROOVN_SNAP], capture_output=True, text=True, check=False
-    )
-    return result.returncode == 0
-
-
 def _listed(name: str = SNAP_NAME) -> list[str] | None:
     """Return what snapd lists for the installed snap, or None if it is absent."""
     result = subprocess.run(
@@ -67,11 +59,12 @@ def _listed(name: str = SNAP_NAME) -> list[str] | None:
         text=True,
         check=False,
     )
-    if result.returncode != 0:
+    lines = result.stdout.splitlines()
+    if result.returncode != 0 or len(lines) < 2:
         return None
 
     # Name  Version  Rev  Tracking  Publisher  Notes
-    return result.stdout.splitlines()[1].split()
+    return lines[1].split()
 
 
 def installed(name: str = SNAP_NAME) -> tuple[str, str] | None:
@@ -145,14 +138,14 @@ def configure(address: str) -> None:
     _run(["snap", "run", SNAP_NAME, "init", "--preseed"], stdin=preseed)
 
 
-def _plug_rows() -> list[tuple[str, str, str]]:
-    """Return (plug, slot, notes) as snapd lists the agent's plugs, one row a connection."""
-    output = _run(["snap", "connections", SNAP_NAME])
+def _plug_rows(name: str = SNAP_NAME) -> list[tuple[str, str, str]]:
+    """Return (plug, slot, notes) as snapd lists ``name``'s plugs, one row a connection."""
+    output = _run(["snap", "connections", name])
     rows = []
     # Interface  Plug  Slot  Notes, with "-" for a plug that is not connected.
     for line in output.splitlines()[1:]:
         fields = line.split()
-        if len(fields) < 3 or not fields[1].startswith(f"{SNAP_NAME}:"):
+        if len(fields) < 3 or not fields[1].startswith(f"{name}:"):
             continue
         rows.append((fields[1].split(":", 1)[1], fields[2], fields[3] if len(fields) > 3 else "-"))
 
@@ -196,38 +189,45 @@ def missing_plugs(microovn: bool) -> list[tuple[str, str | None]]:
     return missing
 
 
-def connect(plug: str, slot: str | None) -> None:
-    """Connect one of the agent's plugs, to snapd's slot when slot is None."""
-    logger.info("Connecting %s:%s", SNAP_NAME, plug)
-    _run(["snap", "connect", f"{SNAP_NAME}:{plug}", *([slot] if slot else [])])
+def connect(plug: str, slot: str | None, name: str = SNAP_NAME) -> None:
+    """Connect one of ``name``'s plugs, to snapd's slot when slot is None."""
+    logger.info("Connecting %s:%s", name, plug)
+    _run(["snap", "connect", f"{name}:{plug}", *([slot] if slot else [])])
 
 
 def held(name: str = SNAP_NAME) -> bool:
     """Return whether the snap's automatic refreshes are held."""
-    result = subprocess.run(
-        ["snap", "list", "--unicode=never", name],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    lines = result.stdout.splitlines()
-    if result.returncode != 0 or len(lines) < 2:
-        return False
-
-    # Name  Version  Rev  Tracking  Publisher  Notes; Notes is comma-separated.
-    fields = lines[1].split()
-    return len(fields) >= 6 and "held" in fields[5].split(",")
+    fields = _listed(name)
+    return fields is not None and len(fields) >= 6 and "held" in fields[5].split(",")
 
 
-def hold(name: str = SNAP_NAME) -> None:
+def hold(name: str = SNAP_NAME) -> bool:
     """Hold automatic refreshes, so the snap only changes when the charm says so.
 
     A held snap is left alone: each hold is a snapd change.
     """
     if held(name):
-        return
+        return True
 
     try:
         _run(["snap", "refresh", "--hold", name])
     except SnapError as exc:
         logger.warning("Cannot hold refreshes for %s: %s", name, exc)
+        return False
+
+    return True
+
+
+def connected_plugs(name: str = SNAP_NAME) -> set[str]:
+    """Return the names of the snap's plugs that are connected to a slot."""
+    return {plug for plug, slot, _ in _plug_rows(name) if slot != "-"}
+
+
+def services(name: str) -> str:
+    """List a snap's services."""
+    return _run(["snap", "services", name])
+
+
+def start(service: str) -> None:
+    """Enable and start a snap service."""
+    _run(["snap", "start", "--enable", service])

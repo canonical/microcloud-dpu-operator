@@ -108,6 +108,15 @@ def snap_commands(config_file, state_file, snaps, microovn_listed):
             return subprocess.CompletedProcess(
                 cmd, 0 if (snaps.microovn or microovn_listed) else 1, "", ""
             )
+        if cmd == ["snap", "services", "microovn"]:
+            if snaps.microovn or microovn_listed:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    "Service Startup Current\nmicroovn.daemon enabled active\n",
+                    "",
+                )
+            return subprocess.CompletedProcess(cmd, 1, "", "error: no matching snaps")
         if cmd[:2] == ["snap", "connections"]:
             return snaps.list_connections(cmd)
         if cmd[:2] == ["snap", "connect"]:
