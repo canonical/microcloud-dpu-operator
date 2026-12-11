@@ -39,8 +39,8 @@ as above. A unit on the DPU of a host outside the cloud waits for that host.
 
 LXD gives each DPU its host's cluster address in the join token, and the agent
 accepts connections from that address only. The agent serves on the DPU's
-`microcloud-internal` binding address. The charm can't yet serve on an address
-that the deployment puts on the DPU's own `lo`.
+`microcloud-internal` binding address. When the deployment puts the address
+on the DPU's `lo`, Juju must expose that address through the binding.
 
 For each DPU, the MicroCloud unit of its host issues an LXD join token and
 shares it in a Juju secret granted to that DPU unit only. The DPU joins, starts
@@ -110,9 +110,87 @@ the relation removes every constituent. In both cases the DPU stops and
 disables the agent and deletes its association, so a later relation pairs
 again. The agent keeps its key pair.
 
+When the DPUs run MicroOVN, remove DPUs one host at a time and remove their
+machines as well. Wait for the central set to recover before removing another
+host. Removing multiple central members can lose database quorum. Removing
+only a Juju unit leaves its reachable MicroOVN member and switch running, so
+the host keeps its uplink. The charm removes the member and its Raft servers
+once the machine is gone.
+
+## Run MicroOVN on the DPUs
+
+Set `ovn-cluster=true` to form one MicroOVN cluster across the DPU application.
+Bind `microcloud-internal` to the space for the cluster addresses and
+`ovn-underlay` to the space for the Geneve tunnel endpoint addresses. Provide
+both addresses when provisioning each DPU. On PS10 these are the VLAN 101 and
+200 service addresses respectively.
+
+MicroOVN must support a YAML preseed on stdin for `microovn init`, including
+`services` and `custom_encapsulation_ip`. Use a build with that support, such
+as the applicable `latest/edge` revision. Leave `microovn-channel` empty to
+use a snap already installed by the site. With a channel set, the charm can
+install MicroOVN and refresh it to the requested channel. Refreshes proceed one
+DPU at a time, with central members last. While clustering is enabled, the
+charm holds automatic MicroOVN refreshes even if the channel is empty.
+
+On a site that already installs the snap, deploy with:
+
+```sh
+juju deploy microcloud-dpu -n 2 --to 4,5 \
+    --bind "microcloud-internal=internal ovn-underlay=underlay" \
+    --config ovn-cluster=true
+juju integrate microcloud-dpu:host microcloud:dpus
+```
+
+Relate the charms before MicroCloud forms. The host can run MicroOVN's BIRD
+service for routing. The DPUs run the OVN databases and chassis. The MicroCloud
+leader configures LXD from the relation. LXD builds that still read Southbound
+from local Open vSwitch need the host's `external_ids:ovn-remote` set by the
+deployment.
+
+Every joined DPU runs `chassis` and `switch`. The leader targets one
+`central` member with fewer than three members and three otherwise. It spreads
+`central` across distinct known hosts where possible. With two hosts and
+three central members, only the loss of the host with one central member
+retains quorum. DPUs without a matching host run only `chassis` and `switch`.
+Setting `ovn-cluster=false` leaves an existing cluster running.
+Join credentials are encrypted to the intended unit inside the Juju
+secret. This also protects deployments whose Juju controller gives peer
+units implicit read access to peer secrets.
+
+### MicroOVN status
+
+| Status | Meaning |
+|---|---|
+| `maintenance: refreshing MicroOVN` | This DPU is applying its channel change. |
+| `waiting: waiting for MicroOVN join token` | This DPU is waiting for its turn to join. |
+| `maintenance: waiting for MicroOVN to start` | MicroOVN returned a transient init error and the charm will retry. |
+| `blocked: cannot bootstrap MicroOVN: <error>; see juju debug-log` | The initial cluster bootstrap failed. |
+| `blocked: cannot join MicroOVN: <error>; see juju debug-log` | The join failed or the member did not start its required services. |
+| `blocked: microovn not installed; set microovn-channel` | Install MicroOVN or set the channel. |
+| `blocked: no ovn-underlay address` | The DPU has no Geneve endpoint address on the binding. |
+| `MicroOVN chassis only, no host` | The DPU cannot run central because its hostname does not identify a host. |
+| `MicroOVN <services>` | The DPU is a member with the listed services. |
+| `MicroOVN clustering off, cluster left running` | Clustering is disabled in config and the services are still running. |
+| `MicroOVN central on <n> hosts` | The leader sees fewer than three distinct central hosts. |
+| `MicroOVN member <name> has no unit` | A removed unit's MicroOVN member remains reachable. |
+
 ## The `lxd_dpu` interface
 
-Each side writes only its own unit databag. There is no application data.
+Pairing uses unit databags. With DPU-hosted MicroOVN, the DPU leader also
+publishes OVN access in the DPU application databag.
+
+DPU application (`host` endpoint):
+
+| Key | Meaning |
+|---|---|
+| `ovn-northbound` | Comma-separated SSL endpoints for the OVN Northbound database on port 6641. |
+| `ovn-southbound` | Comma-separated SSL endpoints for the OVN Southbound database on port 6642. |
+| `ovn-client` | An app-owned Juju secret ID, granted to the relation, with fields `ca-cert`, `client-cert` and `client-key`. |
+
+IPv6 endpoint addresses use brackets. The client certificate belongs to a
+MicroOVN member and has full database access. MicroOVN cannot currently issue
+or revoke a separate certificate for LXD.
 
 DPU unit (`host` endpoint):
 
