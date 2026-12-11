@@ -25,6 +25,7 @@ from tests.integration.helpers import (
     DPU_APP,
     HOST_APP,
     LXD_ONLY_CONFIG,
+    constituents,
     sideload_lxd,
 )
 from tests.integration.ovn_helpers import (
@@ -45,6 +46,15 @@ from tests.integration.ovn_helpers import (
 logger = logging.getLogger(__name__)
 
 INITIAL_NAMES = ("a-dpu-0", "a-dpu-1", "b-dpu-0", "c-dpu-0")
+
+
+def active_snap_services(output: str) -> set[str]:
+    """Return snap services whose current status is active."""
+    return {
+        fields[0]
+        for line in output.splitlines()[1:]
+        if len(fields := line.split()) >= 3 and fields[2] == "active"
+    }
 
 
 @dataclass
@@ -220,8 +230,22 @@ def test_four_members_place_central_across_three_hosts(
     """Form the cluster without MicroCloud and compare each chassis to its Juju binding."""
     state = cluster.juju.status()
     assert HOST_APP not in state.apps
+    dpus = cluster.units(state)
+    assert set(dpus) == set(INITIAL_NAMES)
+
+    def services_running(_: jubilant.Status) -> bool:
+        return all(
+            {"microovn.chassis", "microovn.switch"}
+            <= active_snap_services(
+                command(cluster.juju, unit, "snap services microovn.chassis microovn.switch")
+            )
+            for unit in dpus.values()
+        )
+
+    wait_probe(cluster.juju, services_running, (DPU_APP,))
+    logger.info("All four DPUs run the MicroOVN chassis and switch services")
     logger.info("Juju version %s", cluster.juju.cli("version", include_model=False).strip())
-    for name, unit in cluster.units(state).items():
+    for name, unit in dpus.items():
         binding = command(cluster.juju, unit, "network-get ovn-underlay --bind-address")
         encap = command(
             cluster.juju,
@@ -246,13 +270,25 @@ def test_four_members_place_central_across_three_hosts(
 
 
 def test_microcloud_uses_dpu_ovn_access(related: Cluster) -> None:
-    """Compare LXD keys and use the exact relation certificate for Northbound TLS."""
+    """Verify LXD trusts its DPUs and can access Northbound with the relation certificate."""
+
+    def paired(_: jubilant.Status) -> bool:
+        current = constituents(related.juju, HOST_UNIT)
+        return set(current) == {"a-dpu-0", "a-dpu-1"} and all(
+            entry["type"] == "dpu"
+            and entry["member"] == "a"
+            and entry["state"]["trusted"]
+            and entry["state"]["reachable"]
+            for entry in current.values()
+        )
 
     def access(_: jubilant.Status) -> bool:
         result = host_probe(related.juju)
         logger.info("OVN access from MicroCloud: %s", result)
         return result in HOST_PROBE_SUCCESS
 
+    wait_probe(related.juju, paired, (DPU_APP, HOST_APP))
+    logger.info("LXD reports a-dpu-0 and a-dpu-1 trusted and reachable on member a")
     wait_probe(related.juju, access, (DPU_APP, HOST_APP))
 
 
@@ -261,7 +297,8 @@ def test_dead_central_is_replaced_and_kicked_from_both_databases(related: Cluste
     cluster = related
     juju = cluster.juju
     state = juju.status()
-    members = {member.name for member in cluster.members(state)}
+    before_members = cluster.members(state)
+    members = {member.name for member in before_members}
     name = "b-dpu-0"
     before = raft(juju, cluster.units(state)[name])
 
@@ -269,14 +306,14 @@ def test_dead_central_is_replaced_and_kicked_from_both_databases(related: Cluste
         values = host_probe(juju, "endpoints").split(",")
         return set(values) if all(value.startswith("ssl:") for value in values) else set()
 
-    endpoints_before: set[str] = set()
-
-    def published(_: jubilant.Status) -> bool:
-        endpoints_before.clear()
-        endpoints_before.update(read_endpoints())
-        return len(endpoints_before) == 3
-
-    wait_probe(juju, published, (DPU_APP, HOST_APP))
+    allocations = services(juju, cluster.leader(state))
+    endpoints_before = {
+        f"ssl:{member.address.rsplit(':', 1)[0]}:6641"
+        for member in before_members
+        if "central" in allocations[member.name]
+    }
+    assert len(endpoints_before) == 3 and "central" in allocations[name]
+    wait_probe(juju, lambda _: read_endpoints() == endpoints_before, (DPU_APP, HOST_APP))
     cluster.remove(name, machine=True)
     state, central = cluster.wait_members(
         members - {name}, central_count=3, central_hosts={"a", "c"}
@@ -312,7 +349,7 @@ def test_dead_central_is_replaced_and_kicked_from_both_databases(related: Cluste
 
 
 def test_running_orphan_keeps_its_switch(cluster: Cluster) -> None:
-    """Removing only a unit preserves the MicroOVN member and its OVS system ID."""
+    """Removing only a unit preserves the MicroOVN member and the running switch."""
     juju = cluster.juju
     state = juju.status()
     members = {member.name for member in cluster.members(state)}
@@ -322,15 +359,14 @@ def test_running_orphan_keeps_its_switch(cluster: Cluster) -> None:
     )
     machine = cluster.machines[name]
     query = "microovn.ovs-vsctl get Open_vSwitch . external_ids:system-id"
-    system_id = command(juju, cluster.units(state)[name], query)
+    service_id = "systemctl show -p InvocationID --value snap.microovn.switch.service"
+    unit = cluster.units(state)[name]
+    system_id = command(juju, unit, query)
+    invocation_id = command(juju, unit, service_id)
+    assert invocation_id, f"{name} has no running switch invocation"
     cluster.remove(name, machine=False)
     state, _ = cluster.wait_members(members, central_count=3, central_hosts={"a", "b", "c"})
     assert machine in state.machines
-    assert (
-        juju.exec(f"sudo timeout 60 {query}", machine=machine, wait=75).stdout.strip() == system_id
-    )
-    switch = juju.exec("sudo snap services microovn.switch", machine=machine, wait=75).stdout
-    assert any(line.split()[2:3] == ["active"] for line in switch.splitlines()[1:])
 
     def reports_orphan(status: jubilant.Status) -> bool:
         leader = cluster.leader(status)
@@ -340,7 +376,15 @@ def test_running_orphan_keeps_its_switch(cluster: Cluster) -> None:
         )
 
     wait_probe(juju, reports_orphan, (DPU_APP,))
-    logger.info("%s still serves OVS and the DPU leader reports its missing unit", name)
+    assert (
+        juju.exec(f"sudo timeout 60 {query}", machine=machine, wait=75).stdout.strip() == system_id
+    )
+    switch = juju.exec("sudo snap services microovn.switch", machine=machine, wait=75).stdout
+    assert "microovn.switch" in active_snap_services(switch)
+    assert (
+        juju.exec(f"sudo {service_id}", machine=machine, wait=75).stdout.strip() == invocation_id
+    ), f"{name} restarted its switch during unit removal"
+    logger.info("%s switch remained active while the DPU leader reported its missing unit", name)
 
 
 def test_same_name_replacement_joins_once(cluster: Cluster) -> None:
