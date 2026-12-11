@@ -317,6 +317,8 @@ tox -e integration -- \
 | `--base` | `ubuntu@26.04` | Base of every machine. |
 
 `concierge.yaml` provisions Juju and LXD for them: `sudo concierge prepare -c concierge.yaml`.
+When passing `--lxd-binaries`, make sure the Juju client can SSH to its units.
+The tests use `juju scp` to copy the binaries to the MicroCloud unit.
 
 In CI they run on amd64 for each base, against microcloud-operator packed from
 its `dev` branch, LXD from `latest/edge/eken` and the agent from the charm's
