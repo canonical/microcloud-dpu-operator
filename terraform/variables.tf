@@ -92,9 +92,9 @@ variable "endpoint_bindings" {
     # null and errors. An absent endpoint means the default space, same as "".
     condition = alltrue([
       for binding in var.endpoint_bindings :
-      contains(["", "host", "microcloud-internal"], binding.endpoint == null ? "" : binding.endpoint)
+      contains(["", "host", "microcloud-internal", "ovn", "ovn-underlay"], binding.endpoint == null ? "" : binding.endpoint)
     ])
-    error_message = "endpoint must be \"\" or one of the charm's endpoints: host, microcloud-internal."
+    error_message = "endpoint must be \"\" or one of the charm's endpoints: host, microcloud-internal, ovn, ovn-underlay."
   }
 }
 

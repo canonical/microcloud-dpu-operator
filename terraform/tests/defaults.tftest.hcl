@@ -182,11 +182,12 @@ run "bindings_reach_the_application" {
       { space = "management" },
       { endpoint = "host", space = "management" },
       { endpoint = "microcloud-internal", space = "microcloud-internal" },
+      { endpoint = "ovn-underlay", space = "ovn-underlay" },
     ]
   }
 
   assert {
-    condition     = length(juju_application.microcloud_dpu.endpoint_bindings) == 3
+    condition     = length(juju_application.microcloud_dpu.endpoint_bindings) == 4
     error_message = "every endpoint binding should be passed through"
   }
 }
