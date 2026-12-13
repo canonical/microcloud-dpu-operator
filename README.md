@@ -62,6 +62,8 @@ The agent needs five of its snap interfaces connected: `network-control` and
 slots of the same names of the `microovn` snap on the DPU. On every hook the
 charm connects those that snapd has not connected, the last three once
 `microovn` is installed, and restarts a running agent that gained a connection.
+A restart that fails is tried again on every later hook until it succeeds or the
+agent stops.
 A snap attached as a resource carries no store assertions, so snapd connects
 none of them for it.
 
@@ -118,7 +120,7 @@ channels only.
 | `active: paired with <host>` | The agent joined and serves. |
 | `active: paired with <host>; agent snap in devmode` | As above, and the agent snap runs in devmode, outside snapd's confinement: it was installed while `snap-allow-devmode` was set. |
 | `active: paired with <host>; interfaces connected manually` | As above, and the charm connected interfaces of a snap from the store that snapd did not connect itself. |
-| `blocked: paired with <host>; cannot connect the agent's interfaces; see juju debug-log` | The agent joined, but connecting one of its snap interfaces failed. |
+| `blocked: paired with <host>; cannot connect the agent's interfaces; see juju debug-log` | The agent joined, but connecting one of its snap interfaces, or restarting the agent after connecting one, failed. Every hook tries again. |
 
 A paired unit can carry more than one of these notes.
 

@@ -29,7 +29,10 @@ class MicroCloudDPUCharm(ops.CharmBase):
 
     def __init__(self, framework: ops.Framework) -> None:
         super().__init__(framework)
-        self._stored.set_default(resource_digest="", owner="", paired_address="")
+        # restart_pending: the charm connected a plug the running agent has not restarted for.
+        self._stored.set_default(
+            resource_digest="", owner="", paired_address="", restart_pending=False
+        )
         # What does not stop pairing and is reported with it in the unit's status.
         self._notes: list[tuple[type[ops.StatusBase], str]] = []
         framework.observe(self.on.install, self._reconcile)
@@ -144,11 +147,18 @@ class MicroCloudDPUCharm(ops.CharmBase):
     def _connect_plugs(self, microovn: bool) -> None:
         """Keep the agent's plugs connected, and restart a running agent that gained one.
 
-        A failure does not stop pairing; it shows in the status once the DPU is paired.
+        The charm remembers a connection until the agent restarts for it: snapd keeps
+        the connection, so a later hook finds nothing to connect, and only the charm
+        knows the running agent predates it. A stopped agent sees every connection
+        when it starts. A failure does not stop pairing; it shows in the status once
+        the DPU is paired, and every later hook tries again.
         """
         try:
-            if snap.connect_plugs(microovn) and agent.active():
+            if snap.connect_plugs(microovn):
+                self._stored.restart_pending = True
+            if self._stored.restart_pending and agent.active():
                 agent.restart()
+            self._stored.restart_pending = False
         except (snap.SnapError, agent.AgentError) as exc:
             logger.error("Cannot connect the agent's interfaces: %s", exc)
             self._notes.append(

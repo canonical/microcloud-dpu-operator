@@ -467,6 +467,55 @@ def test_a_stopped_agent_is_not_restarted(snap_commands, placeholder, snaps):
     assert ["snap", "restart", "lxd-dpu-agent"] not in calls
 
 
+RESTART = ["snap", "restart", "lxd-dpu-agent"]
+
+
+def _restart_pending(state):
+    stored = state.get_stored_state("_stored", owner_path="MicroCloudDPUCharm")
+    return stored.content.get("restart_pending", False)
+
+
+def test_a_failed_restart_is_retried_by_a_later_hook(
+    snap_commands, placeholder, state_file, snaps
+):
+    calls, _ = snap_commands
+    rel, state = _paired_state(state_file, _token_secret(), resources={placeholder})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    with patch.object(agent, "active", return_value=True):
+        with patch.object(agent, "restart", side_effect=agent.AgentError("busy")):
+            out = ctx.run(ctx.on.relation_changed(rel), state)
+        # Every plug is connected now; only the restart is owed.
+        again = ctx.run(ctx.on.update_status(), out)
+
+    assert out.unit_status == testing.BlockedStatus(
+        "paired with node-1; cannot connect the agent's interfaces; see juju debug-log"
+    )
+    assert _restart_pending(out)
+    assert calls.count(RESTART) == 1
+    assert again.unit_status == testing.ActiveStatus("paired with node-1")
+    assert not _restart_pending(again)
+
+
+def test_an_owed_restart_is_dropped_when_the_agent_is_stopped(
+    snap_commands, placeholder, state_file, snaps
+):
+    calls, _ = snap_commands
+    for plug in snap.SYSTEM_PLUGS:
+        snaps.connections[plug] = {f":{plug}"}
+    ctx = testing.Context(MicroCloudDPUCharm)
+    stored = testing.StoredState(
+        owner_path="MicroCloudDPUCharm", content={"restart_pending": True}
+    )
+    state = testing.State(networks={_internal()}, stored_states={stored}, resources={placeholder})
+
+    out = ctx.run(ctx.on.update_status(), state)
+
+    # The agent sees every connection when it next starts.
+    assert RESTART not in calls
+    assert not _restart_pending(out)
+
+
 def test_a_failed_connection_is_reported_without_stopping_pairing(
     snap_commands, placeholder, state_file
 ):
