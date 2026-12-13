@@ -516,13 +516,38 @@ def test_an_owed_restart_is_dropped_when_the_agent_is_stopped(
     assert not _restart_pending(out)
 
 
+def test_a_partial_connection_restarts_the_agent_once_the_rest_connect(
+    snap_commands, placeholder, state_file, snaps
+):
+    calls, _ = snap_commands
+    snaps.microovn = True
+    snaps.unconnectable = {"ovn-certificates"}
+    rel, state = _paired_state(state_file, _token_secret(), resources={placeholder})
+    ctx = testing.Context(MicroCloudDPUCharm)
+
+    with patch.object(agent, "active", return_value=True):
+        out = ctx.run(ctx.on.relation_changed(rel), state)
+        # The rest get connected by hand, so the charm has nothing left to connect.
+        snaps.unconnectable = set()
+        for plug in ("ovn-certificates", "ovn-env"):
+            snaps.connections[plug] = {f"microovn:{plug}"}
+        again = ctx.run(ctx.on.update_status(), out)
+
+    assert "microovn:ovn-chassis" in snaps.connections["ovn-chassis"]
+    assert out.unit_status == testing.BlockedStatus(
+        "paired with node-1; cannot connect the agent's interfaces; see juju debug-log"
+    )
+    assert calls.count(RESTART) == 1
+    assert again.unit_status == testing.ActiveStatus("paired with node-1")
+
+
 def test_a_failed_connection_is_reported_without_stopping_pairing(
     snap_commands, placeholder, state_file
 ):
     rel, state = _paired_state(state_file, _token_secret(), resources={placeholder})
     ctx = testing.Context(MicroCloudDPUCharm)
 
-    with patch.object(snap, "connect_plugs", side_effect=snap.SnapError("boom")):
+    with patch.object(snap, "connect", side_effect=snap.SnapError("boom")):
         out = ctx.run(ctx.on.relation_changed(rel), state)
 
     assert out.unit_status == testing.BlockedStatus(

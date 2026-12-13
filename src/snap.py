@@ -175,28 +175,31 @@ def manual_plugs() -> set[str]:
     return {plug for plug, _, notes in _plug_rows() if "manual" in notes.split(",")}
 
 
-def connect_plugs(microovn: bool) -> bool:
-    """Connect the agent's system plugs, and its content plugs if MicroOVN is installed.
+def missing_plugs(microovn: bool) -> list[tuple[str, str | None]]:
+    """Return the agent's plugs to connect, each with the slot to connect it to.
 
-    Returns whether a connection was added.
+    Those are its system plugs, and its content plugs if MicroOVN is installed,
+    that snapd lists as not connected. A system plug takes snapd's slot (None).
     """
     wanted = [(plug, None) for plug in SYSTEM_PLUGS]
     if microovn:
         wanted += [(plug, f"{MICROOVN_SNAP}:{plug}") for plug in MICROOVN_PLUGS]
 
     current = connections()
-    added = False
+    missing = []
     for plug, slot in wanted:
         # A system plug may be connected to any slot; a content plug only to MicroOVN's.
         slots = current.get(plug, set())
-        if slot in slots or (slot is None and slots):
-            continue
+        if slot not in slots and not (slot is None and slots):
+            missing.append((plug, slot))
 
-        logger.info("Connecting %s:%s", SNAP_NAME, plug)
-        _run(["snap", "connect", f"{SNAP_NAME}:{plug}", *([slot] if slot else [])])
-        added = True
+    return missing
 
-    return added
+
+def connect(plug: str, slot: str | None) -> None:
+    """Connect one of the agent's plugs, to snapd's slot when slot is None."""
+    logger.info("Connecting %s:%s", SNAP_NAME, plug)
+    _run(["snap", "connect", f"{SNAP_NAME}:{plug}", *([slot] if slot else [])])
 
 
 def hold() -> None:

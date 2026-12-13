@@ -197,23 +197,32 @@ def test_manual_plugs_are_those_snapd_did_not_connect_itself():
         assert snap.manual_plugs() == {"ovn-chassis", "network-control"}
 
 
-def test_a_content_plug_connected_elsewhere_is_connected_to_microovn(snap_commands, snaps):
-    calls, _ = snap_commands
+def test_a_content_plug_connected_elsewhere_is_missing(snap_commands, snaps):
     snaps.connections["ovn-env"] = {"other:ovn-env"}
     for plug in snap.SYSTEM_PLUGS:
         snaps.connections[plug] = {f":{plug}"}
 
-    assert snap.connect_plugs(microovn=True)
-
-    assert [c for c in calls if c[:2] == ["snap", "connect"]] == [
-        ["snap", "connect", "lxd-dpu-agent:ovn-chassis", "microovn:ovn-chassis"],
-        ["snap", "connect", "lxd-dpu-agent:ovn-certificates", "microovn:ovn-certificates"],
-        ["snap", "connect", "lxd-dpu-agent:ovn-env", "microovn:ovn-env"],
+    assert snap.missing_plugs(microovn=True) == [
+        ("ovn-chassis", "microovn:ovn-chassis"),
+        ("ovn-certificates", "microovn:ovn-certificates"),
+        ("ovn-env", "microovn:ovn-env"),
     ]
 
 
-def test_connect_plugs_reports_nothing_added(snap_commands, snaps):
+def test_connected_plugs_are_not_missing(snap_commands, snaps):
     for plug in snap.SYSTEM_PLUGS:
         snaps.connections[plug] = {f":{plug}"}
 
-    assert not snap.connect_plugs(microovn=False)
+    assert snap.missing_plugs(microovn=False) == []
+
+
+def test_connect_names_the_slot_of_a_content_plug_only(snap_commands):
+    calls, _ = snap_commands
+
+    snap.connect("network-control", None)
+    snap.connect("ovn-env", "microovn:ovn-env")
+
+    assert calls == [
+        ["snap", "connect", "lxd-dpu-agent:network-control"],
+        ["snap", "connect", "lxd-dpu-agent:ovn-env", "microovn:ovn-env"],
+    ]

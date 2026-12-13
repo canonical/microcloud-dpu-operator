@@ -154,7 +154,9 @@ class MicroCloudDPUCharm(ops.CharmBase):
         the DPU is paired, and every later hook tries again.
         """
         try:
-            if snap.connect_plugs(microovn):
+            for plug, slot in snap.missing_plugs(microovn):
+                snap.connect(plug, slot)
+                # Kept if a later plug fails, so the agent restarts once that one connects.
                 self._stored.restart_pending = True
             if self._stored.restart_pending and agent.active():
                 agent.restart()

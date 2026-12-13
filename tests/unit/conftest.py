@@ -54,6 +54,8 @@ class FakeSnaps:
         self.manual: set[str] = set()
         # What snapd answers to an install or refresh without --devmode, if it refuses one.
         self.refusal = ""
+        # Plugs snapd refuses to connect.
+        self.unconnectable: set[str] = set()
 
     def list_connections(self, cmd):
         lines = ["Interface  Plug  Slot  Notes"]
@@ -65,6 +67,8 @@ class FakeSnaps:
 
     def connect(self, cmd):
         plug = cmd[2].split(":", 1)[1]
+        if plug in self.unconnectable:
+            raise subprocess.CalledProcessError(1, cmd, output="", stderr="error: cannot connect")
         self.connections[plug].add(cmd[3] if len(cmd) > 3 else f":{plug}")
         self.manual.add(plug)
         return subprocess.CompletedProcess(cmd, 0, "", "")

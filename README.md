@@ -63,7 +63,8 @@ slots of the same names of the `microovn` snap on the DPU. On every hook the
 charm connects those that snapd has not connected, the last three once
 `microovn` is installed, and restarts a running agent that gained a connection.
 A restart that fails is tried again on every later hook until it succeeds or the
-agent stops.
+agent stops. When one connection fails, the agent restarts for those made before
+it once that one is made too, by the charm or by hand.
 A snap attached as a resource carries no store assertions, so snapd connects
 none of them for it.
 
