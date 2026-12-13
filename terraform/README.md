@@ -101,6 +101,10 @@ one MicroCloud application, the one whose units are the DPUs' hosts.
 number of machines. `units` must then be left at its default of 1 or match
 it; any other value fails validation rather than being dropped.
 
+**Changing `base` replaces the application.** The Juju provider destroys and
+re-creates a machine charm's application whose charm `base` changes, rather
+than refreshing it, so every unit is removed and deployed again.
+
 **Every config value is a string**, `"8443"` for `agent-port`.
 
 ## What is not validated

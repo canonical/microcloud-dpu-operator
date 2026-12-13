@@ -145,9 +145,19 @@ application's default space.
 `60m`) is how long each machine may take to start; raise it for slow hardware.
 Changing it later does not replace a machine.
 
-**`base` applies to the machines too.** `microcloud_dpu.base` is both the
-charm's base and the OS the cloud deploys on the cards. Bases other than the
-charm's platforms in `charmcraft.yaml` are refused by Charmhub at apply.
+**`base` applies to the machines too, and changing it redeploys every card.**
+`microcloud_dpu.base` is both the charm's base and the OS the cloud deploys on
+the cards. Bases other than the charm's platforms in `charmcraft.yaml` are
+refused by Charmhub at apply. The Juju provider replaces a `juju_machine`
+whose `base` changes, and a machine charm's `juju_application` whose charm
+`base` changes, so a new value plans to destroy and re-create the application
+and every DPU machine: on MAAS, every card is released and its OS deployed
+again. There is no separate base for the machines, because a unit must run on
+the base of its machine, so the two cannot differ. Read the plan before
+applying a change to `base`.
+
+**Changing a card's `placement` or `constraints` replaces its machine.** The
+other cards are left alone.
 
 **Removing an entry from `dpus` removes its machine.** Juju also removes a
 machine whose last unit is removed.
@@ -202,7 +212,7 @@ module; the `metadata` output reports it.
 | <a name="input_dpus"></a> [dpus](#input\_dpus) | The DPU cards to acquire, one Juju machine each, keyed by the hostname<br/>the card's OS will have, e.g. "node1-dpu-0". host is the hostname of the<br/>hypervisor the card sits in, which is its LXD cluster member name.<br/><br/>The name is the only thing that carries parentage: the charm applies<br/>host\_pattern to the machine's hostname to find its host, and LXD pairs<br/>it with the host unit whose member name matches. Juju unit and machine<br/>numbers say nothing about it. So every key must match host\_pattern, its<br/>"host" group must equal host, and the machine the cloud hands over must<br/>really have that hostname, which is checked once it has started.<br/><br/>Each entry sets placement, constraints or both, so that no card comes<br/>from an unconstrained pool. On MAAS, pin the card itself, e.g.<br/>placement = "system-id=abc123", or select it by tag with<br/>constraints = "tags=node1-dpu-0". | <pre>map(object({<br/>    host        = string<br/>    placement   = optional(string)<br/>    constraints = optional(string)<br/>  }))</pre> | n/a | yes |
 | <a name="input_host_pattern"></a> [host\_pattern](#input\_host\_pattern) | Regular expression matched against each DPU's whole hostname; its<br/>(?P<host>...) group is the hostname of the DPU's host. Defaults to the<br/>charm's own default. A different value is also set as the charm's<br/>host-pattern config, so the names checked here are the names the charm<br/>uses. Terraform checks it with RE2 and the charm with Python's re, so<br/>keep to the syntax both accept: no lookarounds or backreferences. | `string` | `"^(?P<host>.+)-dpu-[0-9]+$"` | no |
 | <a name="input_machine_create_timeout"></a> [machine\_create\_timeout](#input\_machine\_create\_timeout) | How long to wait for each DPU machine to start and report its hostname.<br/>The cloud deploys the card's OS on first request, which on bare metal<br/>can take tens of minutes; the provider's own default is 30m. | `string` | `"60m"` | no |
-| <a name="input_microcloud_dpu"></a> [microcloud\_dpu](#input\_microcloud\_dpu) | The MicroCloud DPU application, with the charm module's inputs. It is<br/>always placed on the machines acquired for dpus, so it has no machines,<br/>units or constraints of its own. config wins over host\_pattern for<br/>host-pattern, and the two must then agree. See the charm module's README<br/>for each field. | <pre>object({<br/>    app_name = optional(string, "microcloud-dpu")<br/>    base     = optional(string, "ubuntu@26.04")<br/>    channel  = optional(string, "latest/edge")<br/>    config   = optional(map(string), {})<br/>    endpoint_bindings = optional(set(object({<br/>      endpoint = optional(string)<br/>      space    = string<br/>    })), [])<br/>    resources = optional(map(string), {})<br/>    revision  = optional(number)<br/>  })</pre> | `{}` | no |
+| <a name="input_microcloud_dpu"></a> [microcloud\_dpu](#input\_microcloud\_dpu) | The MicroCloud DPU application, with the charm module's inputs. It is<br/>always placed on the machines acquired for dpus, so it has no machines,<br/>units or constraints of its own. config wins over host\_pattern for<br/>host-pattern, and the two must then agree. base is also the OS of the<br/>DPU machines, so changing it replaces every one of them. See the charm<br/>module's README for each field. | <pre>object({<br/>    app_name = optional(string, "microcloud-dpu")<br/>    base     = optional(string, "ubuntu@26.04")<br/>    channel  = optional(string, "latest/edge")<br/>    config   = optional(map(string), {})<br/>    endpoint_bindings = optional(set(object({<br/>      endpoint = optional(string)<br/>      space    = string<br/>    })), [])<br/>    resources = optional(map(string), {})<br/>    revision  = optional(number)<br/>  })</pre> | `{}` | no |
 | <a name="input_model_uuid"></a> [model\_uuid](#input\_model\_uuid) | UUID of the Juju model to deploy into: the one the MicroCloud hosts are<br/>in, so that the DPUs can be integrated with them. This module does not<br/>create it. | `string` | n/a | yes |
 
 ## Outputs

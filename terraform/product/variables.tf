@@ -106,8 +106,9 @@ variable "microcloud_dpu" {
     The MicroCloud DPU application, with the charm module's inputs. It is
     always placed on the machines acquired for dpus, so it has no machines,
     units or constraints of its own. config wins over host_pattern for
-    host-pattern, and the two must then agree. See the charm module's README
-    for each field.
+    host-pattern, and the two must then agree. base is also the OS of the
+    DPU machines, so changing it replaces every one of them. See the charm
+    module's README for each field.
   EOT
   type = object({
     app_name = optional(string, "microcloud-dpu")
