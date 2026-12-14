@@ -134,6 +134,14 @@ MicroCloud unit (`dpus` endpoint):
 Each secret is owned by the MicroCloud unit, labeled `lxd-dpu-token-<name>`,
 and has one field, `token`. It expires with the token.
 
+## Terraform
+
+[`terraform/`](terraform/README.md) is a charm module that deploys the charm as
+one Juju application. [`terraform/product/`](terraform/product/README.md)
+acquires each DPU card as its own Juju machine, checks that its hostname names
+its host, and deploys the charm onto those machines, for a MicroCloud stack to
+integrate with its `microcloud` application.
+
 ## Development
 
 ```sh
