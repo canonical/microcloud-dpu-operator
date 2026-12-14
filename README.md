@@ -55,13 +55,55 @@ juju attach-resource microcloud-dpu lxd-dpu-agent=./lxd-dpu-agent.snap
 
 An empty file removes the override, and the charm goes back to `snap-channel`.
 
+## The agent snap's interfaces and confinement
+
+The agent needs five of its snap interfaces connected: `network-control` and
+`system-observe`, and `ovn-chassis`, `ovn-certificates` and `ovn-env` to the
+slots of the same names of the `microovn` snap on the DPU. On every hook the
+charm connects those that snapd has not connected, the last three once
+`microovn` is installed, and restarts a running agent that gained a connection.
+A restart that fails is tried again on every later hook until it succeeds or the
+agent stops. When one connection fails, the agent restarts for those made before
+it once that one is made too, by the charm or by hand.
+A snap attached as a resource carries no store assertions, so snapd connects
+none of them for it.
+
+For a snap from the store, the charm's connecting stands in for the store. snapd
+makes a connection itself, at install, once the snap's store declaration grants
+it; it also makes the three `microovn` ones when the snap has the same publisher
+as `microovn`. The charm then finds nothing to do. Until then a paired unit adds
+`interfaces connected manually` to its status. `snap connections lxd-dpu-agent`
+marks those connections `manual`, and they stay so marked on a unit installed
+before the store changed.
+
+snapd installs a snap revision whose confinement is `devmode` only when told
+`--devmode`, and a snap installed that way runs outside snapd's confinement. The
+charm passes the flag when `snap-allow-devmode` is set:
+
+```sh
+juju config microcloud-dpu snap-allow-devmode=true
+```
+
+With it, every install and refresh the charm makes, from `snap-channel` or from
+the resource, is in devmode, whatever confinement the revision declares. Without
+it, a unit given a devmode revision blocks with `cannot install lxd-dpu-agent`,
+and snapd's refusal is in the debug log.
+
+The option applies when the charm next installs a revision. It does not change
+how an installed revision runs, and moving to a channel that holds the same
+revision does not either. Once it is unset, the next revision the charm installs
+runs confined again. A paired unit whose agent snap is in devmode adds `agent
+snap in devmode` to its status. A snap in devmode needs the three `microovn`
+connections all the same. The store takes devmode revisions in the edge and beta
+channels only.
+
 ## Check the pairing
 
 `juju status` shows each DPU's pairing on its own unit:
 
 | Status | Meaning |
 |---|---|
-| `blocked: cannot install lxd-dpu-agent; see juju debug-log` | Installing or refreshing the agent snap failed. |
+| `blocked: cannot install lxd-dpu-agent; see juju debug-log` | Installing or refreshing the agent snap failed. A revision whose confinement is devmode fails this way unless `snap-allow-devmode` is set. |
 | `waiting: no address on the microcloud-internal binding` | Juju hasn't given the unit an address on its `microcloud-internal` binding yet. |
 | `blocked: invalid agent address: <error>` | The `microcloud-internal` address is a wildcard, or `agent-port` isn't a valid port. |
 | `blocked: cannot configure lxd-dpu-agent; see juju debug-log` | Setting the agent's listen address failed. |
@@ -77,6 +119,11 @@ An empty file removes the override, and the charm goes back to `snap-channel`.
 | `blocked: cannot join <host>: <error>` | The host refused the join. The error says why. |
 | `blocked: cannot start the agent: <error>; see juju debug-log` | The agent joined but its service didn't start. |
 | `active: paired with <host>` | The agent joined and serves. |
+| `active: paired with <host>; agent snap in devmode` | As above, and the agent snap runs in devmode, outside snapd's confinement: it was installed while `snap-allow-devmode` was set. |
+| `active: paired with <host>; interfaces connected manually` | As above, and the charm connected interfaces of a snap from the store that snapd did not connect itself. |
+| `blocked: paired with <host>; cannot connect the agent's interfaces; see juju debug-log` | The agent joined, but connecting one of its snap interfaces, or restarting the agent after connecting one, failed. Every hook tries again. |
+
+A paired unit can carry more than one of these notes.
 
 The MicroCloud unit adds DPU problems to its own status without blocking, for
 example `Cluster ready; DPU node-1-dpu-0 unreachable`. LXD has the full state:

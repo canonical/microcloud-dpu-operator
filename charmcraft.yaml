@@ -71,6 +71,17 @@ config:
         Snap channel for the lxd-dpu-agent snap. Ignored while the
         lxd-dpu-agent resource holds a snap.
 
+    snap-allow-devmode:
+      type: boolean
+      default: false
+      description: >
+        Install and refresh the lxd-dpu-agent snap with "--devmode", from
+        "snap-channel" or from the resource. snapd then runs the snap outside
+        its confinement, whatever confinement the revision declares, and it
+        installs a revision whose confinement is devmode no other way. The
+        setting applies when the charm next installs a revision; it does not
+        change how an installed revision runs.
+
     agent-port:
       type: int
       default: 8443

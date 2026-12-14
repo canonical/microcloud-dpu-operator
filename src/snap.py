@@ -21,6 +21,15 @@ DEFAULT_CHANNEL = "latest/edge"
 CONFIG_FILE = Path(f"/var/snap/{SNAP_NAME}/common/config.yaml")
 LISTEN_ADDRESS_KEY = "core.https_address"
 
+# The agent's plugs that snapd does not connect itself. It manages the DPU's
+# links with network-control and reads their state with system-observe.
+SYSTEM_PLUGS = ("network-control", "system-observe")
+
+# The agent's content plugs, each connected to the MicroOVN slot of the same
+# name: the OVS and OVN sockets it drives, the certificates and the environment.
+MICROOVN_SNAP = "microovn"
+MICROOVN_PLUGS = ("ovn-chassis", "ovn-certificates", "ovn-env")
+
 
 class SnapError(Exception):
     """Raised when a snap command fails."""
@@ -37,8 +46,21 @@ def _run(cmd: list[str], stdin: str | None = None) -> str:
     return result.stdout.strip()
 
 
-def installed() -> tuple[str, str] | None:
-    """Return the installed snap's (revision, tracking channel), or None if absent."""
+def _mode(devmode: bool) -> list[str]:
+    """Return the flag that has snapd install or refresh a snap in devmode, if asked for."""
+    return ["--devmode"] if devmode else []
+
+
+def microovn_installed() -> bool:
+    """Return whether the MicroOVN snap is installed on the DPU."""
+    result = subprocess.run(
+        ["snap", "list", MICROOVN_SNAP], capture_output=True, text=True, check=False
+    )
+    return result.returncode == 0
+
+
+def _listed() -> list[str] | None:
+    """Return what snapd lists for the installed snap, or None if it is absent."""
     result = subprocess.run(
         ["snap", "list", "--unicode=never", SNAP_NAME],
         capture_output=True,
@@ -49,8 +71,25 @@ def installed() -> tuple[str, str] | None:
         return None
 
     # Name  Version  Rev  Tracking  Publisher  Notes
-    fields = result.stdout.splitlines()[1].split()
-    return fields[2], fields[3]
+    return result.stdout.splitlines()[1].split()
+
+
+def installed() -> tuple[str, str] | None:
+    """Return the installed snap's (revision, tracking channel), or None if absent."""
+    fields = _listed()
+    return None if fields is None else (fields[2], fields[3])
+
+
+def from_store() -> bool:
+    """Return whether the installed snap came from the store, not from a local file."""
+    fields = _listed()
+    return fields is not None and not fields[2].startswith("x")
+
+
+def devmode() -> bool:
+    """Return whether the installed snap runs in devmode, outside snapd's confinement."""
+    fields = _listed()
+    return fields is not None and "devmode" in fields[-1].split(",")
 
 
 def file_digest(path: Path) -> str:
@@ -58,30 +97,36 @@ def file_digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def install_file(path: Path) -> None:
-    """Install a local snap file, replacing any installed revision."""
+def install_file(path: Path, devmode: bool = False) -> None:
+    """Install a local snap file, replacing any installed revision.
+
+    With ``devmode`` snapd is told ``--devmode``. It then runs the snap outside its
+    confinement, and it installs a revision whose confinement is devmode no other way.
+    """
     logger.info("Installing %s from %s", SNAP_NAME, path)
-    _run(["snap", "install", "--dangerous", str(path)])
+    _run(["snap", "install", "--dangerous", str(path), *_mode(devmode)])
 
 
-def install_channel(channel: str) -> None:
+def install_channel(channel: str, devmode: bool = False) -> None:
     """Install the snap from a store channel, or move the installed snap to it.
 
     A locally installed revision (``x<n>``) needs ``--amend`` to go back to the store.
+    ``devmode`` is as for install_file.
     """
     current = installed()
     if current is None:
         logger.info("Installing %s from %s", SNAP_NAME, channel)
-        _run(["snap", "install", SNAP_NAME, "--channel", channel])
+        _run(["snap", "install", SNAP_NAME, "--channel", channel, *_mode(devmode)])
         return
 
     revision, tracking = current
     if revision.startswith("x"):
         logger.info("Replacing the local %s revision with %s", SNAP_NAME, channel)
-        _run(["snap", "refresh", "--amend", SNAP_NAME, "--channel", channel])
+        cmd = ["snap", "refresh", "--amend", SNAP_NAME, "--channel", channel]
+        _run([*cmd, *_mode(devmode)])
     elif tracking != channel:
         logger.info("Moving %s from %s to %s", SNAP_NAME, tracking, channel)
-        _run(["snap", "refresh", SNAP_NAME, "--channel", channel])
+        _run(["snap", "refresh", SNAP_NAME, "--channel", channel, *_mode(devmode)])
 
 
 def listen_address() -> str:
@@ -98,6 +143,63 @@ def configure(address: str) -> None:
     """Set the agent's listen address with ``lxd-dpu-agent init --preseed``."""
     preseed = yaml.safe_dump({"config": {LISTEN_ADDRESS_KEY: address}})
     _run(["snap", "run", SNAP_NAME, "init", "--preseed"], stdin=preseed)
+
+
+def _plug_rows() -> list[tuple[str, str, str]]:
+    """Return (plug, slot, notes) as snapd lists the agent's plugs, one row a connection."""
+    output = _run(["snap", "connections", SNAP_NAME])
+    rows = []
+    # Interface  Plug  Slot  Notes, with "-" for a plug that is not connected.
+    for line in output.splitlines()[1:]:
+        fields = line.split()
+        if len(fields) < 3 or not fields[1].startswith(f"{SNAP_NAME}:"):
+            continue
+        rows.append((fields[1].split(":", 1)[1], fields[2], fields[3] if len(fields) > 3 else "-"))
+
+    return rows
+
+
+def connections() -> dict[str, set[str]]:
+    """Return each of the agent's plugs and the slots it is connected to."""
+    plugs: dict[str, set[str]] = {}
+    for plug, slot, _ in _plug_rows():
+        slots = plugs.setdefault(plug, set())
+        if slot != "-":
+            slots.add(slot)
+
+    return plugs
+
+
+def manual_plugs() -> set[str]:
+    """Return the agent's plugs connected by hand: by ``snap connect``, not by snapd itself."""
+    return {plug for plug, _, notes in _plug_rows() if "manual" in notes.split(",")}
+
+
+def missing_plugs(microovn: bool) -> list[tuple[str, str | None]]:
+    """Return the agent's plugs to connect, each with the slot to connect it to.
+
+    Those are its system plugs, and its content plugs if MicroOVN is installed,
+    that snapd lists as not connected. A system plug takes snapd's slot (None).
+    """
+    wanted = [(plug, None) for plug in SYSTEM_PLUGS]
+    if microovn:
+        wanted += [(plug, f"{MICROOVN_SNAP}:{plug}") for plug in MICROOVN_PLUGS]
+
+    current = connections()
+    missing = []
+    for plug, slot in wanted:
+        # A system plug may be connected to any slot; a content plug only to MicroOVN's.
+        slots = current.get(plug, set())
+        if slot not in slots and not (slot is None and slots):
+            missing.append((plug, slot))
+
+    return missing
+
+
+def connect(plug: str, slot: str | None) -> None:
+    """Connect one of the agent's plugs, to snapd's slot when slot is None."""
+    logger.info("Connecting %s:%s", SNAP_NAME, plug)
+    _run(["snap", "connect", f"{SNAP_NAME}:{plug}", *([slot] if slot else [])])
 
 
 def hold() -> None:

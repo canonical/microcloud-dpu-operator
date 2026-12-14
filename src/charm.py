@@ -18,6 +18,9 @@ import snap
 
 logger = logging.getLogger(__name__)
 
+# How a note added to a paired unit's status weighs on it, least first.
+_SEVERITY = (ops.ActiveStatus, ops.WaitingStatus, ops.BlockedStatus)
+
 
 class MicroCloudDPUCharm(ops.CharmBase):
     """Reconciles the LXD DPU agent on this DPU."""
@@ -26,7 +29,12 @@ class MicroCloudDPUCharm(ops.CharmBase):
 
     def __init__(self, framework: ops.Framework) -> None:
         super().__init__(framework)
-        self._stored.set_default(resource_digest="", owner="", paired_address="")
+        # restart_pending: the charm connected a plug the running agent has not restarted for.
+        self._stored.set_default(
+            resource_digest="", owner="", paired_address="", restart_pending=False
+        )
+        # What does not stop pairing and is reported with it in the unit's status.
+        self._notes: list[tuple[type[ops.StatusBase], str]] = []
         framework.observe(self.on.install, self._reconcile)
         # nftables tables do not survive a reboot; start puts the filter back.
         framework.observe(self.on.start, self._reconcile)
@@ -51,15 +59,16 @@ class MicroCloudDPUCharm(ops.CharmBase):
 
     def _install_snap(self) -> None:
         """Install the agent snap from the resource if one is attached, else from the channel."""
+        devmode = bool(self.config.get("snap-allow-devmode"))
         resource = self._snap_resource()
         if resource is not None:
             digest = snap.file_digest(resource)
             if digest != self._stored.resource_digest or snap.installed() is None:
-                snap.install_file(resource)
+                snap.install_file(resource, devmode)
                 self._stored.resource_digest = digest
         else:
             channel = str(self.config.get("snap-channel") or snap.DEFAULT_CHANNEL)
-            snap.install_channel(channel)
+            snap.install_channel(channel, devmode)
             self._stored.resource_digest = ""
 
         snap.hold()
@@ -98,6 +107,7 @@ class MicroCloudDPUCharm(ops.CharmBase):
 
     def _reconcile(self, _: ops.EventBase) -> None:
         """Bring the unit to its desired state; the single entry point for every hook."""
+        self._notes = []
         try:
             self._install_snap()
         except snap.SnapError as exc:
@@ -106,6 +116,9 @@ class MicroCloudDPUCharm(ops.CharmBase):
                 f"cannot install {snap.SNAP_NAME}; see juju debug-log"
             )
             return
+
+        self._connect_plugs(snap.microovn_installed())
+        self._note_snap()
 
         address = network.internal_address(self.model)
         if address is None:
@@ -130,6 +143,44 @@ class MicroCloudDPUCharm(ops.CharmBase):
             return
 
         self._pair(listen, port)
+
+    def _connect_plugs(self, microovn: bool) -> None:
+        """Keep the agent's plugs connected, and restart a running agent that gained one.
+
+        The charm remembers a connection until the agent restarts for it: snapd keeps
+        the connection, so a later hook finds nothing to connect, and only the charm
+        knows the running agent predates it. A stopped agent sees every connection
+        when it starts. A failure does not stop pairing; it shows in the status once
+        the DPU is paired, and every later hook tries again.
+        """
+        try:
+            for plug, slot in snap.missing_plugs(microovn):
+                snap.connect(plug, slot)
+                # Kept if a later plug fails, so the agent restarts once that one connects.
+                self._stored.restart_pending = True
+            if self._stored.restart_pending and agent.active():
+                agent.restart()
+            self._stored.restart_pending = False
+        except (snap.SnapError, agent.AgentError) as exc:
+            logger.error("Cannot connect the agent's interfaces: %s", exc)
+            self._notes.append(
+                (ops.BlockedStatus, "cannot connect the agent's interfaces; see juju debug-log")
+            )
+
+    def _note_snap(self) -> None:
+        """Note what is provisional in how the agent snap is installed.
+
+        A snap in devmode runs outside snapd's confinement. A snap from the
+        store has manually connected interfaces when the store did not have
+        snapd connect them, so this charm did.
+        """
+        try:
+            if snap.devmode():
+                self._notes.append((ops.ActiveStatus, "agent snap in devmode"))
+            if snap.from_store() and snap.manual_plugs():
+                self._notes.append((ops.ActiveStatus, "interfaces connected manually"))
+        except snap.SnapError as exc:
+            logger.warning("Cannot read how the agent snap is installed: %s", exc)
 
     def _pair(self, listen: str, port: int) -> None:
         """Publish this DPU to its host, and report how far pairing has got."""
@@ -211,7 +262,11 @@ class MicroCloudDPUCharm(ops.CharmBase):
             self.unit.status = ops.BlockedStatus(f"{exc}; see juju debug-log")
             return
 
-        self.unit.status = ops.ActiveStatus(f"paired with {host}")
+        status, message = ops.ActiveStatus, f"paired with {host}"
+        for kind, note in self._notes:
+            message += f"; {note}"
+            status = max(status, kind, key=_SEVERITY.index)
+        self.unit.status = status(message)
 
     def _token(self, owner: relation.Host) -> str | None:
         """Return the join token the owning host shared with this unit, if any.

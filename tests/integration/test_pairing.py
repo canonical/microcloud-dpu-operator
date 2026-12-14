@@ -154,9 +154,9 @@ def test_relate_pairs_both_dpus(juju: jubilant.Juju) -> None:
 
     host = hostname(juju, HOST_UNIT)
     for unit in units(juju.status(), DPU_APP):
-        assert juju.status().apps[DPU_APP].units[unit].workload_status.message == (
-            f"paired with {host}"
-        )
+        message = juju.status().apps[DPU_APP].units[unit].workload_status.message
+        # Notes on how the agent snap is installed may follow the pairing.
+        assert message.split(";")[0] == f"paired with {host}"
 
     wait_constituents(juju, set(dpu_names(juju).values()), reachable=True)
     for item in constituents(juju, HOST_UNIT).values():
