@@ -49,6 +49,16 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default="ubuntu@26.04",
         help="Base of every machine in the model.",
     )
+    parser.addoption(
+        "--microovn-channel",
+        default="latest/edge",
+        help="Install MicroOVN from this channel for the OVN tests. It must support init preseed.",
+    )
+    parser.addoption(
+        "--ovn-underlay-space",
+        default="",
+        help="Bind ovn-underlay to this Juju space. Otherwise use the model's default space.",
+    )
 
 
 def _charm(request: pytest.FixtureRequest, option: str) -> Path:
@@ -101,3 +111,13 @@ def lxd_binaries(request: pytest.FixtureRequest) -> Path | None:
 @pytest.fixture(scope="module")
 def base(request: pytest.FixtureRequest) -> str:
     return request.config.getoption("--base")
+
+
+@pytest.fixture(scope="module")
+def microovn_channel(request: pytest.FixtureRequest) -> str:
+    return request.config.getoption("--microovn-channel")
+
+
+@pytest.fixture(scope="module")
+def ovn_underlay_space(request: pytest.FixtureRequest) -> str:
+    return request.config.getoption("--ovn-underlay-space")

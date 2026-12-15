@@ -226,3 +226,22 @@ def test_connect_names_the_slot_of_a_content_plug_only(snap_commands):
         ["snap", "connect", "lxd-dpu-agent:network-control"],
         ["snap", "connect", "lxd-dpu-agent:ovn-env", "microovn:ovn-env"],
     ]
+
+
+def test_hold_leaves_a_held_snap_alone(snap_commands, microovn_listed):
+    calls, _ = snap_commands
+    microovn_listed.update(rev="1234", tracking="latest/edge", notes="held")
+
+    snap.hold("microovn")
+
+    assert ["snap", "refresh", "--hold", "microovn"] not in calls
+
+
+def test_held_reads_the_notes(snap_commands, microovn_listed):
+    assert snap.held("microovn") is False
+
+    microovn_listed.update(rev="1234", tracking="latest/edge", notes="-")
+    assert snap.held("microovn") is False
+
+    microovn_listed.update(notes="classic,held")
+    assert snap.held("microovn") is True

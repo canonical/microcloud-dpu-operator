@@ -39,6 +39,8 @@ extra-bindings:
   # The network of the hosts' cluster addresses. The agent serves on this
   # binding's address only, and LXD on the host reaches it there.
   microcloud-internal:
+  # The DPU Geneve encapsulation address.
+  ovn-underlay:
 
 requires:
   # The MicroCloud unit on the host this DPU sits in. It issues the join token.
@@ -46,12 +48,28 @@ requires:
     interface: lxd_dpu
     limit: 1
 
+peers:
+  # The other DPU units of this application. They form and maintain MicroOVN.
+  ovn:
+    interface: microcloud_dpu_ovn
+
 actions:
   refresh-pairing:
     description: >
       Forget the host and pair again with a new join token. Use it after the
       DPU's constituent was removed in LXD, for example with
       "lxc cluster constituent remove", which the charm does not undo itself.
+  skip-microovn-refresh:
+    description: >
+      Advance a stuck coordinated MicroOVN refresh past a failing or unreachable
+      unit for the current microovn-channel target. Run on the leader unit after
+      verifying it is safe to refresh the next unit.
+    params:
+      unit:
+        type: string
+        description: >
+          Unit name to skip (for example "microcloud-dpu/1"). Defaults to the
+          unit currently holding the refresh turn.
 
 resources:
   lxd-dpu-agent:
@@ -87,6 +105,19 @@ config:
       default: 8443
       description: >
         TCP port the agent serves on, at the "microcloud-internal" binding's address.
+
+    microovn-channel:
+      type: string
+      default: ""
+      description: >
+        Snap channel to install the microovn snap from. Changing it refreshes
+        the units one at a time. Empty uses the installed microovn snap as it
+        is and never refreshes it.
+
+    ovn-cluster:
+      type: boolean
+      default: false
+      description: Form a MicroOVN cluster across the DPUs.
 
     host-pattern:
       type: string

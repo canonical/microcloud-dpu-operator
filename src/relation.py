@@ -3,7 +3,9 @@
 
 """The lxd_dpu interface: the databags this DPU and its host exchange.
 
-Each side writes only its own unit databag; there is no app data.
+Pairing uses unit databags. The DPU application also publishes
+``ovn-northbound``, ``ovn-southbound`` and ``ovn-client``. The latter
+identifies an app-owned Juju secret containing the OVN client credentials.
 
 DPU unit databag:
 
@@ -31,6 +33,8 @@ import ops
 logger = logging.getLogger(__name__)
 
 RELATION = "host"
+OVN_CLIENT_LABEL = "lxd-dpu-ovn-client"
+OVN_CREDENTIAL_FIELDS = ("ca-cert", "client-cert", "client-key")
 
 
 @dataclass(frozen=True)
@@ -112,3 +116,36 @@ def publish(
                 data[key] = value
             else:
                 del data[key]
+
+
+def publish_ovn(
+    charm: ops.CharmBase, northbound: str, southbound: str, credentials: dict[str, str]
+) -> None:
+    """Share OVN access with MicroCloud, keeping the key in an application secret."""
+    rel = charm.model.get_relation(RELATION)
+    if rel is None or not northbound or not southbound:
+        return
+
+    content = {field: credentials.get(field, "") for field in OVN_CREDENTIAL_FIELDS}
+    if not all(content.values()):
+        return
+
+    try:
+        secret = charm.model.get_secret(label=OVN_CLIENT_LABEL)
+    except ops.SecretNotFoundError:
+        secret = charm.app.add_secret(content, label=OVN_CLIENT_LABEL)
+    else:
+        if secret.peek_content() != content:
+            secret.set_content(content)
+
+    data = rel.data[charm.app]
+    wanted = {
+        "ovn-northbound": northbound,
+        "ovn-southbound": southbound,
+        "ovn-client": secret.id or secret.get_info().id,
+    }
+    if data.get("ovn-client") != wanted["ovn-client"]:
+        secret.grant(rel)
+    for key, value in wanted.items():
+        if data.get(key) != value:
+            data[key] = value
