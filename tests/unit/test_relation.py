@@ -60,8 +60,44 @@ def test_find_host_parses_the_databag():
 
     assert host is not None
     assert host.unit is unit
-    assert host.cluster_address == ipaddress.ip_address("fd2b:5d1a:7c93::10")
+    assert host.dpu_agent_address == ipaddress.ip_address("fd2b:5d1a:7c93::10")
     assert host.tokens == {"microcloud-dpu/0": "secret:abc"}
+
+
+def test_find_host_prefers_dpu_agent_address_over_cluster_address():
+    unit = _Unit("microcloud/0")
+    rel = _Relation(
+        {
+            unit: {
+                "member": "node-1",
+                "cluster-address": "fd2b:5d1a:7c93:101::10",
+                "dpu-agent-address": "10.22.2.10",
+            }
+        }
+    )
+
+    host = relation.find_host(rel, "node-1")
+
+    assert host is not None
+    assert host.dpu_agent_address == ipaddress.ip_address("10.22.2.10")
+
+
+def test_find_host_does_not_fall_back_when_dpu_agent_address_is_invalid():
+    unit = _Unit("microcloud/0")
+    rel = _Relation(
+        {
+            unit: {
+                "member": "node-1",
+                "cluster-address": "fd2b:5d1a:7c93:101::10",
+                "dpu-agent-address": "not-an-ip",
+            }
+        }
+    )
+
+    host = relation.find_host(rel, "node-1")
+
+    assert host is not None
+    assert host.dpu_agent_address is None
 
 
 def test_find_host_tolerates_bad_fields():
@@ -71,7 +107,7 @@ def test_find_host_tolerates_bad_fields():
     host = relation.find_host(rel, "node-1")
 
     assert host is not None
-    assert host.cluster_address is None
+    assert host.dpu_agent_address is None
     assert host.tokens == {}
 
 

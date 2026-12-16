@@ -17,8 +17,8 @@ DPU unit databag:
 MicroCloud unit databag:
 
 - ``member``: the unit's LXD member name.
-- ``cluster-address``: the host's cluster address, which LXD gives the agent to
-  join, and the only source the agent accepts.
+- ``dpu-agent-address`` (or ``cluster-address``): the host IP that LXD gives
+  the agent to join and the only source the agent accepts.
 - ``tokens``: JSON object mapping each DPU unit it owns to a Juju secret ID.
 """
 
@@ -43,7 +43,7 @@ class Host:
 
     unit: ops.Unit
     member: str
-    cluster_address: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
+    dpu_agent_address: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
     tokens: dict[str, str] = field(default_factory=dict)
 
 
@@ -72,14 +72,13 @@ def _host(unit: ops.Unit, data: ops.RelationDataContent) -> Host | None:
     if not member:
         return None
 
-    cluster_address = None
-    if data.get("cluster-address"):
+    dpu_agent_address = None
+    address_key = "dpu-agent-address" if "dpu-agent-address" in data else "cluster-address"
+    if data.get(address_key):
         try:
-            cluster_address = ipaddress.ip_address(data["cluster-address"])
+            dpu_agent_address = ipaddress.ip_address(data[address_key])
         except ValueError:
-            logger.warning(
-                "%s published an invalid cluster-address: %r", unit, data["cluster-address"]
-            )
+            logger.warning("%s published an invalid %s: %r", unit, address_key, data[address_key])
 
     tokens: dict[str, str] = {}
     if data.get("tokens"):
@@ -91,7 +90,7 @@ def _host(unit: ops.Unit, data: ops.RelationDataContent) -> Host | None:
             if isinstance(parsed, dict):
                 tokens = {str(k): str(v) for k, v in parsed.items()}
 
-    return Host(unit=unit, member=member, cluster_address=cluster_address, tokens=tokens)
+    return Host(unit=unit, member=member, dpu_agent_address=dpu_agent_address, tokens=tokens)
 
 
 def find_host(relation: ops.Relation, member: str) -> Host | None:

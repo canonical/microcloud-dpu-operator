@@ -269,12 +269,65 @@ def test_the_agent_port_is_filtered_before_the_join(snap_commands, placeholder):
     assert nft < calls.index(["snap", "run", "lxd-dpu-agent", "join", "eyJ0b2tlbiI6dHJ1ZX0="])
 
 
-def test_waits_for_the_host_cluster_address(snap_commands, placeholder):
+def test_waits_for_the_host_dpu_agent_address(snap_commands, placeholder):
     remote = {0: {"member": "node-1"}}
 
     state, _ = _relate(remote=remote, resources={placeholder})
 
-    assert state.unit_status == testing.WaitingStatus("host node-1 has no cluster address")
+    assert state.unit_status == testing.WaitingStatus("host node-1 has no DPU agent address")
+
+
+def test_pairs_over_dpu_agent_network_when_configured(snap_commands, placeholder):
+    calls, _ = snap_commands
+    secret = _token_secret()
+    oam_links = [
+        {
+            "ifname": "oob_net0",
+            "addr_info": [
+                {"family": "inet", "scope": "global", "local": "10.22.2.15", "prefixlen": 24}
+            ],
+        }
+    ]
+    remote = {
+        0: {
+            "member": "node-1",
+            "cluster-address": "10.22.2.10",
+            "tokens": json.dumps({"microcloud-dpu/0": secret.id}),
+        }
+    }
+
+    with (
+        patch("network._interface_links", return_value=oam_links),
+        patch.object(firewall, "apply") as apply_fw,
+    ):
+        state, rel = _relate(
+            remote=remote,
+            secrets={secret},
+            config={"dpu-agent-network": "10.22.2.0/24"},
+            resources={placeholder},
+        )
+
+    assert state.unit_status == testing.ActiveStatus("paired with node-1")
+    assert rel.local_unit_data["address"] == "10.22.2.15:8443"
+    apply_fw.assert_called_once_with(8443, ipaddress.ip_address("10.22.2.10"))
+    assert ["snap", "run", "lxd-dpu-agent", "init", "--preseed"] in calls
+
+
+def test_invalid_dpu_agent_network_blocks(snap_commands, placeholder):
+    state = _install(config={"dpu-agent-network": "10.22.2.15"}, resources={placeholder})
+
+    assert state.unit_status == testing.BlockedStatus(
+        "invalid dpu-agent-network: '10.22.2.15' is not a valid IPv4 or IPv6 CIDR"
+    )
+
+
+def test_missing_dpu_agent_network_address_blocks(snap_commands, placeholder):
+    with patch("network._interface_links", return_value=[]):
+        state = _install(config={"dpu-agent-network": "10.22.2.0/24"}, resources={placeholder})
+
+    assert state.unit_status == testing.BlockedStatus(
+        "Expected one global address in 10.22.2.0/24 on a DPU interface, found 0"
+    )
 
 
 def test_a_firewall_failure_blocks_before_the_join(snap_commands, placeholder):
