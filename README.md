@@ -15,19 +15,26 @@ The design is in `charm/microcloud-dpu-operator.md` in
   the `microcloud` charm's `snap-channel-lxd` to a build that does.
 * An `lxd-dpu-agent` snap with `lxd-dpu-agent init --preseed`. The charm sets
   the agent's listen address with it.
-* Each DPU commissioned as its own machine, with an address on its
-  `microcloud-internal` binding that routes to and from its host's cluster
-  address.
+* Each DPU commissioned as its own machine, with an address in
+  `dpu-agent-network` (typically OAM) or on its `microcloud-internal` binding
+  that routes to and from its host's DPU agent address.
 * DPU hostnames that name their host. The default `host-pattern`,
   `^(?P<host>.+)-dpu-[0-9]+$`, maps `node-1-dpu-0` to the LXD member `node-1`.
 
 ## Pair DPUs with their hosts
 
-Deploy the charm on the DPU machines, bind `microcloud-internal` to the space
-of the `microcloud` charm's `cluster` binding, and relate it to MicroCloud.
-When the `microcloud` charm sets `microcloud-internal-network`, a host's cluster
-address is instead the /128 on its `lo` in that network. Bind
-`microcloud-internal` to a space routed to that network:
+To pair over a dedicated network such as OAM, set `dpu-agent-network` to that
+subnet's IPv4 or IPv6 CIDR on both `microcloud` and `microcloud-dpu` and relate
+them:
+
+```sh
+juju deploy microcloud-dpu -n 2 --to 4,5 --config dpu-agent-network=10.22.2.0/24
+juju integrate microcloud-dpu:host microcloud:dpus
+```
+
+When `dpu-agent-network` is unset, bind `microcloud-internal` to the space of
+the `microcloud` charm's `cluster` binding (or a space routed to
+`microcloud-internal-network`):
 
 ```sh
 juju deploy microcloud-dpu -n 2 --to 4,5 --bind microcloud-internal=internal
@@ -37,10 +44,13 @@ juju integrate microcloud-dpu:host microcloud:dpus
 Put one unit on each DPU of each host in the cloud, and place them by machine
 as above. A unit on the DPU of a host outside the cloud waits for that host.
 
-LXD gives each DPU its host's cluster address in the join token, and the agent
-accepts connections from that address only. The agent serves on the DPU's
-`microcloud-internal` binding address. When the deployment puts the address
-on the DPU's `lo`, Juju must expose that address through the binding.
+LXD gives each DPU its host's DPU agent address (`core.dpu_agent_address`, or
+`cluster.https_address` when unset) in the join token, and the agent accepts
+connections from that address only. The agent serves on the DPU's single global
+IP in `dpu-agent-network` when configured, or on the `microcloud-internal`
+binding address otherwise. When the deployment puts the address on the DPU's
+`lo` without `dpu-agent-network`, Juju must expose that address through the
+binding.
 
 For each DPU, the MicroCloud unit of its host issues an LXD join token and
 shares it in a Juju secret granted to that DPU unit only. The DPU joins, starts
@@ -104,15 +114,17 @@ channels only.
 | Status | Meaning |
 |---|---|
 | `blocked: cannot install lxd-dpu-agent; see juju debug-log` | Installing or refreshing the agent snap failed. A revision whose confinement is devmode fails this way unless `snap-allow-devmode` is set. |
-| `waiting: no address on the microcloud-internal binding` | Juju hasn't given the unit an address on its `microcloud-internal` binding yet. |
-| `blocked: invalid agent address: <error>` | The `microcloud-internal` address is a wildcard, or `agent-port` isn't a valid port. |
+| `waiting: no address on the microcloud-internal binding` | `dpu-agent-network` is unset and Juju hasn't given the unit an address on its `microcloud-internal` binding yet. |
+| `blocked: invalid dpu-agent-network: <error>` | `dpu-agent-network` isn't a valid IPv4 or IPv6 CIDR. |
+| `blocked: Expected one global address in <cidr> on a DPU interface, found <n>` | The DPU has zero or multiple global addresses in `dpu-agent-network`. |
+| `blocked: invalid agent address: <error>` | The selected agent address is a wildcard, or `agent-port` isn't a valid port. |
 | `blocked: cannot configure lxd-dpu-agent; see juju debug-log` | Setting the agent's listen address failed. |
 | `blocked: needs host relation` | Relate `microcloud-dpu:host` to `microcloud:dpus`. |
 | `blocked: cannot unpair; see juju debug-log` | Undoing the pairing or the port filter failed, after the relation was removed or the agent address changed. |
 | `blocked: invalid host-pattern: <error>` or `blocked: host-pattern has no (?P<host>...) group` | Fix `host-pattern`. |
 | `blocked: cannot derive host from <hostname>` | The hostname doesn't match `host-pattern`. |
 | `waiting: no microcloud unit for host <host>` | No MicroCloud unit has the LXD member name `<host>`: the host isn't deployed yet, or isn't in this cloud. |
-| `waiting: host <host> has no cluster address` | The host hasn't published one yet: it has no address on its `cluster` binding or, with `microcloud-internal-network`, hasn't selected its /128 on `lo`. |
+| `waiting: host <host> has no DPU agent address` | The host hasn't published a DPU agent or cluster address yet. |
 | `blocked: cannot filter the agent port; see juju debug-log` | Writing the `lxd-dpu-agent` nftables table failed. |
 | `waiting: waiting for join token` | The host hasn't issued a token yet. |
 | `waiting: cannot join <host>: <error>` | The host didn't answer, or the token expired. The next `update-status` retries. |
@@ -132,8 +144,8 @@ example `Cluster ready; DPU node-1-dpu-0 unreachable`. LXD has the full state:
 lxc query '/1.0/cluster/constituents?recursion=1'
 ```
 
-The agent port accepts the host's cluster address only. The charm keeps that rule
-in its own nftables table, `lxd-dpu-agent`.
+The agent port accepts the host's DPU agent address only. The charm keeps that
+rule in its own nftables table, `lxd-dpu-agent`.
 
 ## Pair a DPU again
 
@@ -147,7 +159,7 @@ juju run microcloud-dpu/0 refresh-pairing
 ```
 
 The DPU forgets its host, and the host issues a new token. The same happens
-by itself when the DPU's `microcloud-internal` address or `agent-port` changes
+by itself when the DPU's selected agent address or `agent-port` changes
 after a join.
 
 ## Remove DPUs
@@ -260,7 +272,7 @@ DPU unit (`host` endpoint):
 |---|---|---|
 | `name` | `node-1-dpu-0` | Constituent name: the DPU's short hostname. |
 | `host` | `node-1` | Owning LXD member, from `host-pattern`. |
-| `address` | `[fd2b:5d1a:7c93::15]:8443` | Agent listen address: the `microcloud-internal` address and `agent-port`. |
+| `address` | `[fd2b:5d1a:7c93::15]:8443` | Agent listen address: the selected `dpu-agent-network` or `microcloud-internal` address and `agent-port`. |
 | `joined` | `true` | Set once the join succeeds. Absent otherwise. |
 
 MicroCloud unit (`dpus` endpoint):
@@ -268,7 +280,7 @@ MicroCloud unit (`dpus` endpoint):
 | Key | Example | Meaning |
 |---|---|---|
 | `member` | `node-1` | The unit's LXD member name. |
-| `cluster-address` | `fd2b:5d1a:7c93:101::10` | The host's cluster address: its `cluster` binding address or, with `microcloud-internal-network`, its /128 on `lo` in that network. LXD gives it to the agent to join, and it is the only source the agent accepts. |
+| `dpu-agent-address` / `cluster-address` | `10.22.2.10` | The host IP that LXD gives the agent to join and the only source the agent accepts (`dpu-agent-address` is preferred if present, falling back to `cluster-address`). |
 | `tokens` | `{"microcloud-dpu/3": "secret:…"}` | Secret ID per DPU unit waiting to join. |
 
 Each secret is owned by the MicroCloud unit, labeled `lxd-dpu-token-<name>`,

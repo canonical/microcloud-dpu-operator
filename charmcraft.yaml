@@ -11,7 +11,8 @@ summary: Run the LXD DPU agent on a BlueField DPU of a MicroCloud host.
 description: |
   The MicroCloud DPU charm runs on a BlueField-3 DPU in DPU mode. It installs
   the lxd-dpu-agent snap, which lets LXD manage the scalable functions of its
-  instances' NICs on the DPU, and serves the agent on the DPU's microcloud-internal address.
+  instances' NICs on the DPU, and serves the agent on the DPU's dpu-agent-network
+  address (such as OAM) or its microcloud-internal binding address.
 
 links:
   source: https://github.com/canonical/microcloud-dpu-operator
@@ -36,8 +37,8 @@ parts:
       - astral-uv
 
 extra-bindings:
-  # The network of the hosts' cluster addresses. The agent serves on this
-  # binding's address only, and LXD on the host reaches it there.
+  # Default network for the agent (when dpu-agent-network is unset) and for
+  # MicroOVN clustering.
   microcloud-internal:
   # The DPU Geneve encapsulation address.
   ovn-underlay:
@@ -104,7 +105,19 @@ config:
       type: int
       default: 8443
       description: >
-        TCP port the agent serves on, at the "microcloud-internal" binding's address.
+        TCP port the agent serves on, at its selected dpu-agent-network address
+        (or the "microcloud-internal" binding's address when unset).
+
+    dpu-agent-network:
+      type: string
+      default: ""
+      description: >
+        IPv4 or IPv6 subnet in CIDR notation (e.g. "10.22.2.0/24" or
+        "fd2b:5d1a:7c93::/64") containing this DPU's address for LXD DPU agent
+        communication (typically the OAM subnet). When set, the agent binds
+        the single global address in this subnet instead of the
+        "microcloud-internal" binding's address. When empty, the agent binds
+        the "microcloud-internal" binding's address.
 
     microovn-channel:
       type: string

@@ -264,7 +264,16 @@ class MicroCloudDPUCharm(ops.CharmBase):
             self.unit.status = ops.BlockedStatus(f"{self.unit.status.message}; {note}")
 
     def _reconcile_pairing(self, ovn_member: bool) -> None:
-        address = network.internal_address(self.model)
+        dpu_agent_network = str(self.config.get("dpu-agent-network", ""))
+        try:
+            address = network.agent_address(self.model, dpu_agent_network)
+        except ValueError as exc:
+            self.unit.status = ops.BlockedStatus(f"invalid dpu-agent-network: {exc}")
+            return
+        except network.NetworkError as exc:
+            self.unit.status = ops.BlockedStatus(str(exc))
+            return
+
         if address is None:
             self.unit.status = ops.WaitingStatus(f"no address on the {network.BINDING} binding")
             return
@@ -369,13 +378,13 @@ class MicroCloudDPUCharm(ops.CharmBase):
 
         self._stored.owner = owner.unit.name
 
-        if owner.cluster_address is None:
-            self.unit.status = ops.WaitingStatus(f"host {host} has no cluster address")
+        if owner.dpu_agent_address is None:
+            self.unit.status = ops.WaitingStatus(f"host {host} has no DPU agent address")
             return
 
         # Before the join: LXD connects back to the agent while it joins.
         try:
-            firewall.apply(port, owner.cluster_address)
+            firewall.apply(port, owner.dpu_agent_address)
         except firewall.FirewallError as exc:
             logger.error("%s", exc)
             self.unit.status = ops.BlockedStatus(
